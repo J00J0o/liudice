@@ -85,7 +85,10 @@ export function createApp(overrides = {}) {
     minTarget: 1000,
     maxTarget: 100_000,
     defaultTarget: 10_000,
-    rng: Math.random,
+    // 默认使用操作系统级 CSPRNG：randomInt 采用拒绝采样避免取模偏差，
+    // 六个返回值映射到 1..6 点，每个点数概率严格为 1/6。
+    // 测试可注入确定性的 rng，仅用于复现特定骰面组合。
+    rng: () => crypto.randomInt(0, DICE_SIDES) / DICE_SIDES,
     ...overrides,
   };
 
