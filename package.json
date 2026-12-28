@@ -1,0 +1,16 @@
+{
+  "name": "liudice",
+  "version": "1.0.0",
+  "private": true,
+  "description": "六骰 · Farkle 在线多人骰子对战（网页版）",
+  "type": "module",
+  "main": "index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js",
+    "test": "node --test test/scoring.test.js test/flow.test.js test/http.test.js"
+  }
+}
