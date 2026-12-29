@@ -4,12 +4,12 @@ import {fileURLToPath} from 'node:url';
 process.chdir(fileURLToPath(new URL('../',import.meta.url)));
 const read=p=>fs.readFileSync('public/'+p,'utf8');
 const pack=name=>{
-  const src=read('js/'+name+'.js').replace("import('./decoder.js')","Promise.resolve(lib.decoder)");
+  const src=read('js/'+name+'.js');
   const names=[...src.matchAll(/^export (?:const|(?:async )?function|class) (\w+)/gm)].map(m=>m[1]);
   const body=src.replace(/^export /gm,'').replace(/^import\s*(\{[^\n]+\})\s*from\s*'\.\/(\w+)\.js';/gm,'const $1=lib.$2;');
   return 'lib.'+name+'=(()=>{\n'+body+'\nreturn {'+names.join(',')+'};})();\n';
 };
-const js=['scoring','engine','signal','peer','qr','decoder','scanner','marks','rigid','motion','prepare','atelier','table','passplay','app'].map(pack).join('\n');
+const js=['scoring','engine','marks','rigid','motion','prepare','atelier','table','passplay','app'].map(pack).join('\n');
 const worker='const lib={};\n'+['rigid','motion','solver'].map(pack).join('\n');
 const html=read('index.html')
   .replace('</head>',()=>'<script id="dice-worker" type="text/plain">\n'+worker.replace(/<\/script/gi,'<\\/script')+'</script>\n</head>')
@@ -18,9 +18,7 @@ const html=read('index.html')
   .replace('/favicon.svg','data:image/svg+xml;base64,'+Buffer.from(read('favicon.svg')).toString('base64'))
   .replace(/<link rel="stylesheet"[^>]+>/,()=>'<style>\n'+read('css/style.css')+'</style>')
   .replace(/<script>[\s\S]*<\/script>/,()=>'<script>\n(()=>{"use strict";const lib={};\n'+js.replace(/<\/script/gi,'<\\/script')+'})();\n</script>');
-// License copy for distributions of play.html without its source directory.
-const legal=fs.readFileSync('THIRD-PARTY.txt','utf8').replace(/--/g,'- -');
-fs.writeFileSync('play.html',html+'\n<!--\n'+legal+'\n-->\n');
+fs.writeFileSync('play.html',html);
 console.log('play.html', fs.statSync('play.html').size,'bytes');
 
 // The optional add-to-home-screen entry is separate from play.html, which

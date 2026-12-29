@@ -594,10 +594,10 @@ strong,b {font-weight:750}
 .selection-preview {order:2}
 /* 3.0 — brass-inlaid saloon doors, private table and tickets */
 .frontier .desk {min-width:0}
-.inn-cap,.inn-title,.inn-links,.inn-back,.entry,.entry-glyph,.pair-head,.ticket-tag,.scan-actions,.camp-name {display:flex;align-items:center}
+.inn-cap,.inn-title,.inn-links,.inn-back,.entry,.entry-glyph {display:flex;align-items:center}
 .inn-desk {display:grid;gap:13px;min-width:0}
 .inn-cap {gap:16px;padding:0 4px 4px 7px;color:#ffdda3;justify-content:space-between}
-.inn-cap span,.inn-title h2,.camp-name {font:700 22px/1.4 var(--serif);letter-spacing:.11em}
+.inn-cap span,.inn-title h2 {font:700 22px/1.4 var(--serif);letter-spacing:.11em}
 .inn-cap .flourish {width:52%;opacity:.83}
 .entry {position:relative;isolation:isolate;width:100%;text-align:left;gap:16px;min-height:89px;padding:12px 17px;border-radius:16px 6px;border:1px solid #ca955b;
  color:#ffe1a8;box-shadow:inset 0 0 0 3px #271109,0 3px 0 #120805b0;
@@ -624,41 +624,6 @@ strong,b {font-weight:750}
 .how-to p {color:#edcfb0}
 summary {cursor:pointer}
 .how-to details p {margin-top:8px}
-.camp-invite {display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:11px;grid-row:span 2}
-.camp-name {gap:9px;color:#ffe3ac;font-size:26px}
-.camp-invite .hint {margin:0;line-height:1.6;font-size:14px}
-.camp-note {font-size:12px;color:var(--soft)}
-body.pairing {overflow:hidden}
-.pair-back {z-index:20;grid-template-rows:minmax(0,1fr);background:#120909e8}
-.pair-card {padding:20px 22px;width:min(100%,420px);max-height:100%;overflow-y:auto;overscroll-behavior:contain;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
-.pair-instructions,.pair-bottom,.ticket,.pair-inputs {min-width:0;display:grid;gap:10px;align-content:start}
-.pair-head,.ticket-tag {justify-content:space-between;gap:6px}
-.pair-head .eyebrow {color:#ffc76d;font-size:13px;letter-spacing:.09em}
-.pair-head .icon-btn {min-height:39px;height:auto}
-.pair-card h2 {color:#ffdb92;font-size:23px;line-height:1.28}
-.pair-hint,.waiting-direct {font-size:14px;line-height:1.55;color:#edcdb0}
-.ticket {justify-items:center;align-items:start}
-.machine-code {background:#fff;aspect-ratio:1;width:min(100%,289px,42vh);width:min(100%,289px,42svh);border-radius:5px;box-shadow:0 0 0 3px #391b0f,0 0 0 4px #dca766;margin:5px 0;overflow:hidden}
-.machine-code svg {width:100%;height:100%;display:block}
-.machine-code.code-long {color:#512009;height:auto;text-align:center;width:100%;padding:10px;aspect-ratio:auto}
-.ticket-tag {width:100%;color:var(--soft);font-size:12px;line-height:1.35}
-.ticket-tag .btn {min-height:41px;padding:4px 10px}
-.pair-copy,.pair-text textarea {width:100%;height:70px;overflow-wrap:anywhere;background:#130b08;color:#fee8c3;font:16px/1.35 monospace;padding:7px;border-radius:6px;border:1px solid #9e6b45;resize:none}
-.pair-note {font-size:14px;color:var(--jade);line-height:1.6;overflow-wrap:anywhere}
-.pair-note.bad {color:#ffbc9e}
-.scan-actions {gap:10px}
-.scan-actions .btn {flex:1;min-height:51px;padding:7px 8px;font-size:16px;gap:5px;letter-spacing:.06em}
-.scan-actions .primary {flex:1.4}
-.scan-actions .ico {width:23px!important;height:23px!important}
-.scan-box {position:relative;border-radius:10px;overflow:hidden;background:#0f0805}
-.scan-box video {width:100%;height:clamp(190px,34vh,350px);display:block;object-fit:contain}
-.scan-box button {position:absolute;bottom:6px;right:6px;background:#231008ed}
-.pair-text {color:#f7d598;font-size:14px;border-top:1px solid #81543180}
-.pair-text summary {padding:12px 0}
-.pair-text .btn {margin:5px 0 0;width:100%}
-.pair-bottom .btn.again {background:none;color:var(--soft);font-size:13px;border:0;box-shadow:none;justify-self:center}
-.waiting-direct {text-align:center;color:var(--jade)}
-.pair-card [hidden] {display:none!important}
 @media(max-width:850px){
 .inn-desk {gap:11px}
 .inn-cap span {font-size:19px}
@@ -666,7 +631,6 @@ body.pairing {overflow:hidden}
 .entry-copy b {font-size:21px}
 .entry-glyph {width:46px;height:46px}
 .entry-glyph .ico {width:24px;height:24px}
-.camp-invite {grid-row:auto}
 }
 @media(max-width:370px),(max-height:680px) {
   .entry {min-height:67px;gap:10px;padding:9px 14px}
@@ -678,15 +642,6 @@ body.pairing {overflow:hidden}
   .inn-cap span {font-size:17px}
   .inn-desk {gap:9px}
   .inn-title h2 {font-size:20px}
-  .pair-card {padding:14px;gap:9px}
-  .pair-card h2 {font-size:19px}
-  .pair-head .eyebrow,.pair-hint,.waiting-direct {font-size:12px}
-  .pair-head .icon-btn {min-height:35px}
-  .pair-instructions,.pair-bottom,.ticket,.pair-inputs {gap:7px}
-  .pair-back {padding:8px}
-  .scan-actions .btn {min-height:45px;font-size:15px}
-  .pair-text summary {padding:10px 0}
-  .ticket-tag {font-size:11px}
 }
 @media(orientation:landscape) and (max-height:560px) {
   .frontier .home {padding-top:9px;align-items:center}
@@ -699,15 +654,6 @@ body.pairing {overflow:hidden}
   .entry-glyph .ico {width:19px;height:19px}
   .inn-links {gap:3px;margin:0}
   .frontier .inn-back {font-size:12px;min-height:34px}
-  .pair-card.has-code {width:min(100%,780px);grid-template-columns:minmax(0,1fr) minmax(0,1.16fr);grid-template-rows:auto 1fr;column-gap:18px}
-  .has-code .ticket {grid-row:1/3;grid-column:1}
-  .has-code .machine-code {width:min(100%,300px,100vh - 111px);width:min(100%,300px,100svh - 111px)}
-  .has-code .ticket-tag .tiny {font-size:12px;min-height:38px;padding:4px 7px}
-  .has-code .pair-instructions,.has-code .pair-bottom {grid-column:2}
-  .scan-box video {height:210px}
-  .pair-card h2 {font-size:18px}
-  .pair-card .pair-hint {font-size:12px}
-  .pair-text summary {padding:9px 0}
 }
 
 /* Four brass slots share one native numeric keyboard. */
@@ -800,23 +746,12 @@ body.pairing {overflow:hidden}
 .offline-entrance .inn-cap{gap:8px;white-space:nowrap;padding-inline:0}
 .offline-entrance .inn-cap small{flex-shrink:0;font-size:13px;letter-spacing:.05em}
 .offline-entrance .inn-cap .flourish{min-width:0;flex:1;width:auto;opacity:.7}
-.offline-entrance .entry-compact{min-height:64px;padding:8px 15px}
-.offline-entrance .entry-compact .entry-glyph{width:41px;height:41px}
-.offline-entrance .entry-compact .entry-glyph .ico{width:22px;height:22px}
-.offline-entrance .entry-compact .entry-copy b{font-size:19px}
-.offline-entrance .entry-compact .entry-copy small{font-size:12px}
+.offline-entrance .entry{min-height:64px;padding:8px 15px}
+.offline-entrance .entry-glyph{width:41px;height:41px}
+.offline-entrance .entry-glyph .ico{width:22px;height:22px}
+.offline-entrance .entry-copy b{font-size:19px}
+.offline-entrance .entry-copy small{font-size:12px}
 .offline-entrance>.hint{margin:0;text-align:center;font-size:13px;line-height:1.55}
-.server-hall{border-top:1px solid #834b2a88;padding-top:7px;font-size:13px}
-.server-hall summary{display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 2px;color:#f0c78f;text-align:center;line-height:1.5;list-style:none}
-.server-hall summary::-webkit-details-marker{display:none}
-.server-hall summary::after{content:"▾";font-size:12px;opacity:.8}
-.server-hall[open] summary::after{content:"▴"}
-.server-hall .hint{margin:4px 0 6px;text-align:left;font-size:12.5px;line-height:1.6;color:#d9b79a}
-.server-hall .welcome-form{gap:10px}
-.server-hall .field{gap:5px}
-.server-hall .text-input{min-height:42px;padding:7px 10px;font-size:14px}
-.server-hall .btn.primary{min-height:46px;padding:8px 14px;font-size:15px}
-.server-hall .error{margin:0;font-size:12.5px}
 .rapid .inn-links,.offline-entrance .inn-links{gap:0;margin-inline:0}
 .rapid .inn-links .inn-back,.offline-entrance .inn-links .inn-back{gap:5px;font-size:clamp(12px,3.4vw,15px);white-space:nowrap}
 .rapid .inn-links .ico,.offline-entrance .inn-links .ico{flex-shrink:0;width:18px;height:18px}

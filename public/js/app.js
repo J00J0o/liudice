@@ -1,8 +1,4 @@
-import {PhoneTable} from './peer.js';
-import {canConnect,readSignal} from './signal.js';
-import {cameraReader,scanFile} from './scanner.js';
-import {validateName,randomKey} from './engine.js';
-import {qrMark} from './qr.js';
+import {randomKey} from './engine.js';
 /* 落日骰馆 · Farkle */
 import {scoreExact,SCORE_GUIDE} from './scoring.js';
 import {arrange,rollTime,MULTI} from './motion.js';
@@ -38,7 +34,7 @@ const S = {
   busy: false,
   rolling: false,
   rollAnim: null,
-  local:false,direct:null,
+  local:false,
   waiting:[],
   selected: new Set(),
   selectionKey: '',
@@ -168,7 +164,6 @@ function setUrlRoom(roomCode) {
 }
 
 async function post(path, body) {
-  if(S.direct)return S.direct.request(path,body,S.state);
   if(S.local){
     if(path!=='/api/action')throw Error('请先离开同机对局');
     return {state:localAction(S.state,body)};
@@ -468,7 +463,6 @@ function closeStream() {
 }
 
 function scheduleReconnect() {
-  if(S.direct)return;
   if (S.reconnectTimer || !S.creds) return;
   const target = { ...S.creds };
   const delay = Math.min(4000, 800 + S.reconnectAttempt * 500);
@@ -613,13 +607,12 @@ function connectStream() {
 function updateConnectionUI() {
   const el = document.querySelector('[data-conn]');
   if (!el) return;
-  const labels = { online:S.direct?'直连':'已连接', connecting: '连接中', reconnecting: '重连中' };
+  const labels = { online:'已连接', connecting: '连接中', reconnecting: '重连中' };
   el.className = `conn-badge ${S.streamStatus}`;
   el.textContent = labels[S.streamStatus] || '连接中';
 }
 
 function handleEvicted(message) {
-  if(S.direct)return leaveDirect(message,true);
   const oldRoom = S.creds?.roomCode || '';
   const oldName = S.creds?.name || S.welcome.name || '';
   closeStream();
@@ -715,7 +708,6 @@ async function resumeWithCreds(rawCreds) {
 }
 
 async function leaveRoom() {
-  if(S.direct)return leaveDirect();
   if (!S.creds)return;
   if(S.local){returnHome();return;}
   if(S.busy&&!S.rolling){toast('请等待本次操作完成');return;}
@@ -799,8 +791,6 @@ function syncWelcomeFromDom() {
   if (nameEl) S.welcome.name = nameEl.value;
   const p2=document.getElementById('welcomeName2');
   if(p2)S.welcome.name2=p2.value;
-  const addr=document.getElementById('serverUrl');
-  if(addr)S.welcome.server=addr.value;
   const codeEl = document.getElementById('welcomeCode');
   if (codeEl) S.welcome.joinCode = normalizeCodeInput(codeEl.value);
 }
@@ -1220,7 +1210,6 @@ function updateView(root, html) {
         return;
       }
       if(old.nodeName==='CANVAS')return;
-      if(old.dataset.qrcode&&old.dataset.qrcode===node.dataset.qrcode)return;
       if(old.nodeName==='INPUT'&&node.id!==old.id){old.replaceWith(node);return;}
       if(old.nodeName==='INPUT'&&node.id==='targetCustom'&&S.targetDraft===null)old.value=node.value;
       if(old.nodeName==='INPUT'&&node.hasAttribute('readonly'))old.value=node.value;
@@ -1282,26 +1271,6 @@ function rowButton(path,kind,label,attrs,css=''){
 function presetGroup(value,action){
   return `<div class="target-presets" role="group" aria-label="目标分">${TARGET_PRESETS.map(n=>
     `<button type="button" class="chip ${value===n?'active':''}" data-action="${action}" data-target="${n}" aria-pressed="${value===n}">${formatNum(n)}</button>`).join('')}</div>`;
-}
-
-function goOnline(){
-  syncWelcomeFromDom();
-  const value=S.welcome.server?.trim()||'';
-  try {
-    if(!value||/\s/.test(value)||(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value)&&!/^https?:\/\//i.test(value)))throw Error();
-    const bare=!/^https?:\/\//i.test(value);
-    const url=new URL(bare?'https://'+value:value);
-    if(bare&&isPrivateAddress(url.hostname))url.protocol='http:';
-    if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error();
-    const room=normalizeCodeInput(url.searchParams.get('room'));
-    url.hash='';url.search='';url.pathname='/';
-    if(room.length===4)url.searchParams.set('room',room);
-    try{localStorage.setItem('saloon4:address',url.origin);}catch{}
-    location.assign(url.toString());
-  }catch{
-    S.welcome.error='请填写有效的大厅网址，例如 http://192.168.1.8:3000';
-    renderWelcome();
-  }
 }
 
 function startPassPlay(){
@@ -1421,7 +1390,7 @@ function renderWelcome(){
       <button type="submit" id="joinNow" class="entry entry-jade">${icon('join')}<span>加入</span></button>
     </form>
     <p id="joinStatus" role="status" class="${w.error?'error':'hint'}" ${!w.error&&!S.busy?'hidden':''}>${esc(w.error||(S.busy?'正在连接牌桌…':''))}</p>
-    <div class="inn-links">${nav('local','pair','同机双人')}${nav('about','book','联机帮助')}</div>
+    <div class="inn-links"><button type="button" class="inn-back" data-action="screen" data-screen="local">${icon('pair')}同机双人</button><button type="button" class="inn-back" data-action="screen" data-screen="about">${icon('book')}联机帮助</button></div>
   </div>`;
   const guide=`<div class="inn-desk how-to"><div class="eyebrow">SUNSET SALOON · 4.0</div>
     <h2>四个数字，围坐一桌</h2><p><b>房主</b>　点「创建房间」，把四位房间码告诉朋友。在房间里设定目标分，至少两人在线就能开局。</p>
@@ -1494,7 +1463,7 @@ function renderLobby(){
     ${host&&p.id!==S.creds.playerId?rowButton('kick','remove','移出',`data-player-id="${esc(p.id)}"`,'tiny danger'):''}</li>`).join('');
   return `<div class="room-view">${renderTopbar({showConn:true,showLeave:true})}
     <main class="lobby">
-      ${S.direct?directInvitation(state,host):roomInvitation(state)}
+      ${roomInvitation(state)}
       <section class="panel saloon-list"><h2>${icon('players')}入座玩家 <small>${state.players.length} / ${state.limits.maxPlayers} 人</small></h2>
         <ul>${rows}</ul></section>
       <section class="panel setup"><h2>${icon('cup')}本桌目标 <small>先到者胜</small></h2>
@@ -1620,7 +1589,7 @@ function renderGame(){
         <div id="turnControls" class="turn-controls">${renderControls(st,current,mine)}</div>
       </section>
       <aside class="panel scoreboard" aria-label="玩家计分板">
-        <div class="section-title">${icon('cup')}<span>${S.local?'计分板':'房间 '+esc(st.roomCode)}</span>${S.direct?.isHost&&st.players.some(p=>!p.online)?'<button class="ranks-link" type="button" data-action="phone-invite">邀请重连</button>':''}<span class="target-note">目标 ${formatNum(st.targetScore)} 分</span>${st.players.length>2?`<button class="ranks-link" data-action="standings">${icon('players')}排行</button>`:''}</div>
+        <div class="section-title">${icon('cup')}<span>${S.local?'计分板':'房间 '+esc(st.roomCode)}</span><span class="target-note">目标 ${formatNum(st.targetScore)} 分</span>${st.players.length>2?`<button class="ranks-link" data-action="standings">${icon('players')}排行</button>`:''}</div>
         <div class="players-stack ${st.players.length>2?'many':''}">${st.players.map(p=>renderPlayerCard(p,st,me)).join('')}</div>
       </aside>
     </main></div>`;
@@ -1689,8 +1658,8 @@ function renderPanel(){
     </section></div>`;
   }
   const leaving=kind==='leave';
-  const question=leaving?(S.direct?.isHost?'解散这张牌桌？':'离开这张牌桌？'):'移出这位玩家？';
-  const detail=leaving?(S.direct?.isHost?'这台手机是房主。离开会断开所有玩家的连接并清空本局进度。':S.local?'本机的对局进度会清空。':'离开后将放弃当前座位和得分。'):`「${esc(getPlayer(id)?.name)}」将离开房间。`;
+  const question=leaving?(S.local?'结束这张牌桌？':'离开这张牌桌？'):'移出这位玩家？';
+  const detail=leaving?(S.local?'本机的对局进度会清空。':'离开后将放弃当前座位和得分。'):`「${esc(getPlayer(id)?.name)}」将离开房间。`;
   return `<div class="modal-backdrop" data-backdrop="decision"><section class="modal panel decision" role="dialog" aria-modal="true" aria-labelledby="decisionTitle">
     ${icon('hat')}<h2 id="decisionTitle">${question}</h2>
     <p>${detail}</p>${flourish()}
@@ -1750,7 +1719,6 @@ function handleActionClick(actionEl) {
     case 'try-last':rehearse(1);break;
     case 'try-replay':rehearse(0);break;
     case 'screen':goScreen(actionEl.dataset.screen);break;
-    case 'phone-invite':if(S.direct?.isHost)showPair(S.direct);break;
     case 'mode':
       if(S.busy)return;
       syncWelcomeFromDom();
@@ -1916,9 +1884,7 @@ function bindEvents() {
     event.preventDefault();
     const form = event.target;
     if (!(form instanceof HTMLFormElement)) return;
-    if(form.id==='directForm')beginDirect(S.welcome.screen==='host');
-    else if(form.id==='serverForm')goOnline();
-    else if (form.id === 'createForm') handleCreate();
+    if (form.id === 'createForm') handleCreate();
     else if (form.id === 'joinForm') handleJoin();
     else if (form.id === 'targetForm') {
       const input = document.getElementById('targetCustom');
@@ -1927,15 +1893,14 @@ function bindEvents() {
   });
 
   document.addEventListener('keydown', (event) => {
-    if(event.key==='Escape'&&pair)closePair();
-    else if(event.key==='Escape'&&(S.rulesOpen||S.panel))closePanel();
+    if(event.key==='Escape'&&(S.rulesOpen||S.panel))closePanel();
   });
 
   window.addEventListener('pagehide',()=>{
-    if(S.creds&&!S.direct&&!S.local)closeStream();
+    if(S.creds&&!S.local)closeStream();
   });
   window.addEventListener('pageshow',e=>{
-    if(e.persisted&&S.creds&&!S.direct&&!S.local&&!S.es)scheduleReconnect();
+    if(e.persisted&&S.creds&&!S.local&&!S.es)scheduleReconnect();
   });
   window.addEventListener('online', () => {
     if (S.creds && S.streamStatus === 'reconnecting' && !S.reconnectTimer) scheduleReconnect();
@@ -1944,290 +1909,6 @@ function bindEvents() {
 
 /* ---------------------------------------------------------------- 启动 */
 
-// Pairing has its own persistent surface. An incoming score update must never
-// replace a QR code, a camera view, a focused field or the underlying tray.
-const pairingRoot=document.createElement('div');
-pairingRoot.id='pairing';
-document.body.appendChild(pairingRoot);
-let pair=null;
-function closeReader(){
-  pair?.stop?.();
-  if(pair)pair.stop=null;
-}
-function closePair(cancel=true){
-  if(!pair)return;
-  closeReader();
-  const job=pair;
-  pair=null;
-  if(cancel){
-    job.desk.cancelPair();
-    if(!job.host&&job.desk!==S.direct)job.desk.shutdown();
-  }
-  pairingRoot.replaceChildren();
-  appEl.inert=false;
-  document.body.classList.remove('pairing');
-  if(job.back?.isConnected)job.back.focus({preventScroll:true});
-}
-function showPair(desk,name=''){
-  closePair();
-  pair={desk,host:desk.isHost,name,stage:desk.isHost?'wait':'scan',back:document.activeElement,code:'',run:0};
-  document.body.classList.add('pairing');
-  appEl.inert=true;
-  if(!desk.isHost)paintPair();
-  else makeInvite();
-}
-function setPairNote(text,bad=true){
-  const el=pairingRoot.querySelector('[data-pair-note]');
-  if(el){el.textContent=text;el.classList.toggle('bad',bad);el.hidden=!text;if(bad&&text)el.scrollIntoView({block:'nearest'});}
-}
-function failPair(text){
-  if(!pair)return;
-  closeReader();pair.stage='fail';pair.code='';paintPair();
-  setPairNote(text);
-}
-function paintPair(){
-  if(!pair)return;
-  closeReader();
-  const {host,stage,code}=pair;
-  const showCode=stage==='invite'||stage==='answer';
-  const scan=stage==='scan'||stage==='invite';
-  const button=(job,shape,label,kind='')=>`<button type="button" class="btn ${kind}" data-pair="${job}">${icon(shape)}<span>${label}</span></button>`;
-  const step=host?'房主 · '+(stage==='connecting'?'连接中':'邀请朋友'):'玩家 · '+(stage==='answer'?'出示回执':'加入房间');
-  const title=stage==='fail'?'暂未连接':stage==='wait'?(host?'正在生成邀请':'正在生成回执'):stage==='connecting'?'正在连接两台手机':stage==='invite'?'让朋友扫这张邀请':stage==='answer'?'让房主扫这张回执':'扫描房主的邀请';
-  const text=stage==='invite'?'朋友用游戏里的「加入房间」扫码。等对方出示回执，再扫回执。':stage==='answer'?'房主在邀请页点「扫回执」。请保持此页打开，连上后会自动入座。':stage==='scan'?'确认连着同一 Wi-Fi。也可从相册选二维码，或粘贴房主发来的邀请。':stage==='connecting'?'请让两部手机都停留在游戏里。':stage==='wait'?'正在查找本机的局域网地址…':'';
-  pairingRoot.innerHTML=`<div class="modal-backdrop pair-back">
-    <section class="panel pair-card ${showCode?'has-code':''}" role="dialog" aria-modal="true" aria-labelledby="pairTitle">
-      <div class="pair-instructions">
-        <div class="pair-head"><span class="eyebrow">${step}</span>
-          <button data-pair="cancel" class="icon-btn">${icon('cross')}关闭</button>
-        </div>
-        <h2 id="pairTitle">${title}</h2>
-        ${text?`<p class="pair-hint">${text}</p>`:''}
-      </div>
-      ${showCode?`<div class="ticket">
-        <div class="machine-code" role="img" aria-label="${host?'邀请':'回执'}二维码"></div>
-        <div class="ticket-tag"><span>一人一码 · 3 分钟内配对</span>${button('copy','copy',host?'复制邀请':'复制回执','tiny')}</div>
-        <textarea class="pair-copy" hidden readonly aria-label="完整连接码"></textarea>
-      </div>`:''}
-      <div class="pair-bottom">
-        <div data-pair-note role="alert" class="pair-note" hidden></div>
-        ${scan?`<div class="pair-inputs">
-          <div class="scan-actions">
-            ${button('camera','scan',host?'扫回执':'扫邀请','primary')}
-            ${button('photo','photo','相册')}
-          </div>
-          <div class="scan-box" hidden>
-            <video muted autoplay playsinline></video>
-            <button class="icon-btn" type="button" data-pair="stop">${icon('cross')}关闭相机</button>
-          </div>
-          <input type="file" accept="image/*" data-photo hidden>
-          <input type="file" accept="image/*" capture="environment" data-camera hidden>
-          <details class="pair-text">
-            <summary>粘贴${host?'回执':'邀请'}码</summary>
-            <textarea class="text-input" data-pair-code aria-label="粘贴连接码" placeholder="粘贴以 SD3${host?'A':'O'} 开头的整段文字" autocorrect="off" spellcheck="false" maxlength="7500"></textarea>
-            ${button('apply','check',host?'确认连接':'生成回执','small')}
-          </details>
-        </div>`:''}
-        ${stage==='fail'?button('retry','refresh',host?'重新邀请':'重新扫码','primary'):''}
-        ${stage==='answer'||stage==='connecting'?'<p class="waiting-direct">等待连接 · 请勿锁屏或切换网络</p>':''}
-        ${stage==='answer'||stage==='invite'?button('retry','refresh',host?'换一张邀请':'重扫邀请','small again'):''}
-      </div>
-    </section></div>`;
-  if(showCode){
-    const slot=pairingRoot.querySelector('.machine-code');
-    try{slot.innerHTML=qrMark(code);}
-    catch{slot.textContent='连接信息较长，请复制文字码';slot.classList.add('code-long');}
-    pairingRoot.querySelector('.pair-copy').value=code;
-  }
-  pairingRoot.querySelector('[data-pair=cancel]')?.focus({preventScroll:true});
-}
-async function makeInvite(){
-  const job=pair,run=++job.run;
-  job.stage='wait';job.code='';paintPair();
-  try{
-    const code=await job.desk.offer();
-    if(!code||job!==pair||run!==pair.run)return;
-    job.code=code;job.stage='invite';paintPair();
-  }catch(e){if(job===pair&&run===pair.run)failPair(friendly(e));}
-}
-function friendly(e){
-  return e?.name==='Error'||e?.name==='GameError'?e.message:'此浏览器未能建立直连。请更换网络或浏览器，确认允许本地网络访问。';
-}
-async function submitSignal(code){
-  const job=pair;
-  if(!job||job.busy||!['scan','invite'].includes(job.stage))return;
-  closeReader();
-  const view=pairingRoot.querySelector('.scan-box');
-  if(view)view.hidden=true;
-  const run=++job.run;
-  job.busy=true;
-  try{
-    if(job.host){
-      await job.desk.confirm(code);
-      if(job===pair&&run===job.run){job.stage='connecting';paintPair();}
-    }else{
-      readSignal(code,'offer');
-      job.stage='wait';paintPair();
-      const answer=await job.desk.answer(code,job.name);
-      if(job!==pair||run!==job.run||!answer)return;
-      job.code=answer;job.stage='answer';paintPair();
-    }
-  }catch(e){
-    if(job!==pair||run!==job.run)return;
-    if(!job.host&&job.stage==='wait'){job.stage='scan';paintPair();}
-    setPairNote(friendly(e));
-  }finally{job.busy=false;}
-}
-pairingRoot.addEventListener('click',async event=>{
-  const key=event.target.closest('[data-pair]')?.dataset.pair;
-  if(!pair||!key)return;
-  const job=pair;
-  if(key==='cancel')return closePair();
-  if(key==='apply')return submitSignal(pairingRoot.querySelector('[data-pair-code]').value);
-  if(key==='copy'){
-    const t=pairingRoot.querySelector('.pair-copy');
-    const manual=()=>{t.hidden=false;t.focus();t.select();t.setSelectionRange(0,t.value.length);};
-    try{
-      if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(job.code);
-      else{manual();if(!document.execCommand('copy'))throw Error('copy');t.hidden=true;}
-      if(job===pair)setPairNote(job.host?'邀请已复制，请发给这一位朋友。':'回执已复制，请发给房主。',false);
-    }catch{if(job===pair){manual();setPairNote('请长按已选文字，手动复制。',false);}}
-  }
-  if(key==='retry'&&!job.busy){
-    job.desk.cancelPair();job.run++;
-    if(job.host)makeInvite();
-    else{job.stage='scan';job.code='';paintPair();}
-  }
-  const box=pairingRoot.querySelector('.scan-box');
-  if(['camera','photo','stop'].includes(key)){
-    closeReader();box.hidden=true;
-    if(key==='photo'){pairingRoot.querySelector('[data-photo]').click();return;}
-    if(key==='stop')return;
-    if(!navigator.mediaDevices?.getUserMedia){pairingRoot.querySelector('[data-camera]').click();return;}
-    setPairNote('请把二维码完整放进取景框。',false);
-    box.hidden=false;box.scrollIntoView({block:'nearest'});
-    job.stop=cameraReader(box.querySelector('video'),submitSignal,message=>{
-      if(pair===job){box.hidden=true;setPairNote(message);}
-    });
-  }
-});
-pairingRoot.addEventListener('change',async event=>{
-  const file=event.target.files?.[0],job=pair;
-  if(!file||!job)return;
-  event.target.value='';
-  setPairNote('正在识别图片…',false);
-  try{const code=await scanFile(file);if(pair===job)submitSignal(code);}
-  catch(e){if(pair===job)setPairNote(friendly(e));}
-});
-
-
-let stayAwake;
-const sessionSeats=new Map();
-async function wakeTable(){
-  if(!S.direct||document.hidden||!navigator.wakeLock||stayAwake)return;
-  try{
-    const lock=await navigator.wakeLock.request('screen');
-    if(!S.direct||document.hidden)return lock.release();
-    stayAwake=lock;
-    lock.addEventListener('release',()=>{if(stayAwake===lock)stayAwake=null;});
-  }catch{}
-}
-function leaveDirect(message='',resume=false){
-  const desk=S.direct;
-  if(!desk)return;
-  if(!resume&&!desk.isHost){sessionSeats.delete(desk.desk);storageRemove(storage,'saloon3:'+desk.desk);}
-  closePair();S.direct=null;
-  desk.shutdown(!resume);
-  stayAwake?.release().catch(()=>{});stayAwake=null;
-  S.welcome.screen=resume?'guest':'home';
-  S.welcome.tab='create';
-  S.welcome.mode='online';
-  S.welcome.name=S.creds?.name||S.welcome.name;
-  resetRoomTransient();returnHome();
-  if(message){
-    S.welcome.error=message;
-    if(resume)renderWelcome();
-    else toast(message);
-  }
-}
-function setUpPhone(){
-  const desk=new PhoneTable({
-    state(next){
-      if(S.direct!==desk)return;
-      next.receivedAt=Date.now();received(next);
-    },
-    seat(id){
-      if(sessionSeats.has(id))return sessionSeats.get(id);
-      try{return JSON.parse(storageGet(storage,'saloon3:'+id));}catch{return null;}
-    },
-    ready(data){
-      if(pair?.desk!==desk)return;
-      sessionSeats.set(desk.desk,{token:data.token});
-      storageSet(storage,'saloon3:'+desk.desk,JSON.stringify({token:data.token}));
-      closePair(false);enterDirect(desk,data);
-      toast('已入座 · '+data.roomCode);
-    },
-    missing(name){if(S.direct===desk)toast(name+' 暂时离线，可重新邀请恢复座位');},
-    joined(name){
-      if(S.direct!==desk)return;
-      if(pair?.desk===desk)closePair(false);
-      toast(name+' 已连接');
-    },
-    fail(message){if(pair?.desk===desk)failPair(message);},
-    exit(text,resume){if(S.direct===desk)leaveDirect(text,resume);},
-    network(online){
-      if(S.direct!==desk)return;
-      S.streamStatus=online?'online':'reconnecting';
-      updateConnectionUI();
-    }
-  });
-  return desk;
-}
-function enterDirect(desk,data){
-  closeStream();resetRoomTransient();
-  S.local=false;S.direct=desk;S.state=null;
-  const me=data.state.players.find(p=>p.id===data.playerId);
-  S.creds={playerId:me.id,roomCode:data.roomCode,token:data.token,name:me.name};
-  S.streamStatus='online';
-  S.welcome.error='';
-  acceptState(data.state,{silent:true,force:true});
-  wakeTable();
-}
-function beginDirect(host){
-  if(S.creds||S.busy)return;
-  syncWelcomeFromDom();
-  const desk=setUpPhone();
-  try{
-    const name=validateName(S.welcome.name);
-    const problem=canConnect();
-    if(problem)throw Error(problem);
-    if(host){
-      const data=desk.host(name,S.welcome.target);
-      enterDirect(desk,data);
-      showPair(desk);
-    }else showPair(desk,name);
-  }catch(e){
-    desk.shutdown();
-    S.welcome.error=friendly(e);renderWelcome();
-  }
-}
-function directInvitation(state,host){
-  const full=state.players.filter(p=>p.online).length>=state.limits.maxPlayers;
-  return `<section class="panel camp-invite">
-    <div class="eyebrow">${host?'手机房主':'手机直连'} · ${state.players.filter(p=>p.online).length} 人在线</div>
-    <div class="camp-name">${icon('hat')}牌桌 ${esc(state.roomCode)}</div>
-    ${host?rowButton('phone-invite','scan',full?'已满座':'邀请朋友',full?'disabled':'','primary'):
-      '<p class="hint">已与房主建立直连，请等待开局。</p>'}
-    <p class="hint">${host?'每位朋友单独配对。房主请保持前台，刷新、关页或离开都会解散牌桌。':'请保持游戏在前台。如果中断，可让房主再次邀请，在同一页面重新配对。'}</p>
-    <p class="camp-note">四位编号仅用于核对牌桌。</p>
-  </section>`;
-}
-appEl.addEventListener('change',event=>{
-  if(event.target.id==='keepFelt'&&practice&&!S.rolling){
-    practice.keep=event.target.checked;
-    mountDiceTrays();
-  }
-});
 function goScreen(next){
   if(practice&&next!=='practice'){
     stopRolling();S.rolling=false;practice=null;
@@ -2239,68 +1920,43 @@ function goScreen(next){
   renderWelcome();
 }
 function phoneWelcome(){
-  const w=S.welcome,screen=w.screen||'home';
-  const host=screen==='host',guest=screen==='guest',local=screen==='local';
+  const w=S.welcome,screen=w.screen||'home',local=screen==='local';
   const choice=(screen,mark,name,sub,accent='')=>`<button type="button" data-action="screen" data-screen="${screen}" class="entry ${accent}">
     <span class="entry-glyph">${icon(mark)}</span>
     <span class="entry-copy"><b>${name}</b><small>${sub}</small></span>
     <span class="entry-arrow" aria-hidden="true">›</span></button>`;
   const nav=(screen,mark,label)=>`<button type="button" data-action="screen" class="inn-back" data-screen="${screen}">${icon(mark)}${label}</button>`;
   const field=(id,title,ph,val)=>`<label class="field"><span>${title}</span><input type="text" autocomplete="off" autocorrect="off" maxlength="12" class="text-input" id="${id}" value="${esc(val||'')}" placeholder="${ph}"></label>`;
-  const advice=host?'建房后让朋友扫你的邀请，再扫对方的回执。对局时请保持本页在前台。':
-    guest?'打开房主出示的邀请，生成回执给房主扫。也支持相册和粘贴连接码。':'两人轮流使用这台设备，不需要网络。昵称可留空。';
   const err=w.error?`<p class="error" role="alert">${esc(w.error)}</p>`:'';
   let right;
-  if(screen==='home'||screen==='direct'){
-    let saved='';try{saved=localStorage.getItem('saloon4:address')||'';}catch{}
-    right=`<div class="inn-desk offline-entrance">
-      <div class="inn-cap"><span>联机房间</span>${flourish()}<small>免服务器</small></div>
-      ${choice('host','create','创建房间','同一 Wi-Fi · 扫码邀请朋友入座','entry-gold')}
-      ${choice('guest','scan','加入房间','扫房主邀请 · 出示回执','entry-jade')}
-      ${choice('local','pair','同机双人','共用屏幕 · 轮流投掷','entry-compact')}
-      <p class="hint">不用先填网址。房主点「创建房间」，朋友点「加入房间」扫码即可。</p>
-      <details class="server-hall" ${saved||w.error?'open':''}>
-        <summary>使用四位码联机大厅（需已有大厅网址）</summary>
-        <p class="hint">电脑运行 Start.cmd 或手机运行 Lan.py 开桌程序时，程序会显示大厅网址；已部署的网站则直接打开站点。只打开本文件时，用上面的扫码直连即可，无需填写。</p>
-        <form id="serverForm" class="welcome-form">
-          <label class="field"><span>大厅网址</span><input id="serverUrl" aria-label="大厅网址" class="text-input" inputmode="url" autocomplete="off" autocapitalize="off" placeholder="例如 http://192.168.1.8:3000" value="${esc(w.server||saved)}"></label>
-          ${err}
-          <button type="submit" class="btn primary">${icon('net')}打开四位码大厅</button>
-        </form>
-      </details>
-      <div class="inn-links">${nav('guide','book','直连帮助')}</div>
-    </div>`;
-  }else if(screen==='guide'){
+  if(!local&&screen==='guide'){
     right=`<div class="inn-desk how-to"><div class="eyebrow">SUNSET SALOON · 4.0</div>
       <h2>围坐一桌</h2>
-      <p><b>入口</b>　主界面的「创建房间」「加入房间」是同一 Wi-Fi 下的免服务器直连，不用填写网址。四位码联机大厅需要先有大厅网址，它来自开桌程序或已部署的网站，不是朋友的私人链接。</p>
-      <p><b>① 同一网络</b>　每人打开这份游戏，连同一 Wi-Fi，并允许本地网络访问。热点需允许设备互访。</p>
-      <p><b>② 一人一码</b>　房主创建房间。朋友选「加入房间」扫邀请，房主再扫朋友的回执。下一位使用新邀请。</p>
-      <p><b>③ 开局</b>　两人入座就能开始。房主保持前台，刷新或离开会解散整桌。断线后可让房主重新邀请，用原页面配对恢复座位。</p>
-      <details><summary>扫码受限或连接超时</summary>
-      <p>可选二维码截图或粘贴整段连接码。只发给正在加入的朋友，3 分钟内有效。二维码在本机识别。</p>
-      <p>请避开访客 Wi-Fi，确认允许局域网访问。文件预览不兼容时，可用完整版中的手机启动器在本机浏览器打开。</p>
-      </details>
-      <details><summary>检查本机</summary>
-      <p>直连功能 · ${canConnect()||'当前窗口提供 WebRTC 接口。实际连通情况以配对为准。'}</p>
-      <p>扫码方式 · ${navigator.mediaDevices?.getUserMedia?'相机、':'拍照、'}相册、粘贴。</p>
-      <p>离线资源 · ${location.protocol==='file:'?'已保存在本机文件中':document.documentElement.dataset.cached==='ready'?'浏览器已缓存':'本页打开后，不需要继续连接加载页'}</p>
-      <p>隐私 · 摄像头只在你主动扫码时开启。识别在本机完成，游戏不上传照片，不请求麦克风权限。</p>
-      </details>${nav('home','hat','返回大厅')}</div>`;
+      <p><b>同机双人</b>　两人共用这台设备轮流投掷，不需要网络，也不会计入在线战绩。</p>
+      <p><b>局域网联机</b>　电脑打开 Start.cmd，或手机运行 Lan.py，程序会显示一个局域网网址。每位朋友在浏览器打开同一个网址，任意一人创建房间，其余人输入大厅显示的四位数字房间码加入。</p>
+      <p><b>互联网联机</b>　把在线版部署到支持 Node.js 的网站后，大家直接打开同一个网址即可，不必在同一 Wi-Fi。</p>
+      <details><summary>还需要填写大厅网址吗？</summary><p>不需要。在线版会自己打开大厅；离线单文件只提供同机双人，不能单独创建联机房间。</p></details>
+      ${nav('home','hat','返回大厅')}</div>`;
+  }else if(!local){
+    right=`<div class="inn-desk offline-entrance">
+      <div class="inn-cap"><span>离线同机版</span>${flourish()}<small>无需网络</small></div>
+      ${choice('local','pair','同机双人','共用屏幕 · 轮流投掷','entry-gold')}
+      <p class="hint">两人轮流使用这台设备，不需要网络。多人各用手机联机，请打开开桌程序显示的网址，或访问已部署的在线版。</p>
+      <div class="inn-links">${nav('guide','book','联机帮助')}</div>
+    </div>`;
   }else{
-    const heading=host?'创建房间':guest?'加入房间':'同机双人';
-    right=`<form id="${local?'createForm':'directForm'}" class="welcome-form" autocomplete="off">
-      <div class="inn-title">${icon(local?'pair':guest?'scan':'create')}<h2>${heading}</h2></div>
-      <div class="${local?'name-pair':'names'}">
-      ${field('welcomeName',local?'一号座':'你的昵称',local?'红岩':'输入昵称',w.name)}
-      ${local?field('welcomeName2','二号座','银杉',w.name2):''}</div>
-      ${guest?'':`<div class="field"><span>目标分　<small>先到者胜</small></span>${presetGroup(w.target,'welcome-target')}</div>`}
-      ${err}<p class="help">${advice}</p>
-      <button id="directGo" class="submit-btn btn primary" type="submit">${icon(guest?'scan':host?'create':'dice')}${guest?'接收邀请':host?'建房并邀请':'开始同机对局'}</button>
+    right=`<form id="createForm" class="welcome-form" autocomplete="off">
+      <div class="inn-title">${icon('pair')}<h2>同机双人</h2></div>
+      <div class="name-pair">
+      ${field('welcomeName','一号座','红岩',w.name)}
+      ${field('welcomeName2','二号座','银杉',w.name2)}</div>
+      <div class="field"><span>目标分　<small>先到者胜</small></span>${presetGroup(w.target,'welcome-target')}</div>
+      ${err}<p class="help">两人轮流使用这台设备，不需要网络。昵称可留空。</p>
+      <button id="directGo" class="submit-btn btn primary" type="submit">${icon('dice')}开始同机对局</button>
       ${nav('home','hat','返回大厅')}
     </form>`;
   }
-  const label=local?'两人同机，轮流出手。':'各用手机联机，或同机轮流投掷';
+  const label=local?'两人同机，轮流出手。':standalone?'离线同机版 · 多人联机请打开在线大厅':'各用手机联机，或同机轮流投掷';
   const page=`<div class="welcome frontier">${renderTopbar()}
     <main class="home"><div class="poster">${sunset()}
       <div class="poster-title"><div>✦　SUNSET SALOON　✦</div><h1>落日骰馆</h1>${flourish()}</div>
@@ -2319,16 +1975,10 @@ function init() {
     window.setTimeout(scheduleTrayLayout, 120);
   });
   document.addEventListener('visibilitychange',()=>{
-    if(document.hidden&&pair?.stop){closeReader();const box=pairingRoot.querySelector('.scan-box');if(box)box.hidden=true;}
-    if(!document.hidden&&S.direct){S.direct.resume();wakeTable();}
     if(document.hidden)S.rollAnim?.finish?.(true);
     else scheduleTrayLayout();
   });
   if(standalone){
-    window.addEventListener('beforeunload',event=>{
-      if(!S.direct?.isHost)return;
-      event.preventDefault();event.returnValue='';
-    });
     renderWelcome();return;
   }
   loadInvitation();

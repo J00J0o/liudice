@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {metrics,makePlan,arrange,sample,project,recoil,rollTime,LAST,MULTI} from '../public/js/motion.js';
 import {startLocal,localAction} from '../public/js/passplay.js';
 import {lanOrigins,localBrowser} from '../lan.js';
-import {qrMark} from '../public/js/qr.js';
 import {createRng} from './helpers.js';
 
 const sizes=[[258,160],[300,193],[322,185],[340,302],[355,289],[370,328],[392,346],[507,249],[720,428],[823,460]];
@@ -103,7 +102,6 @@ test('邀请只用本机提供的局域网地址，网卡不可读时仍可进�
   assert.deepEqual(urls,['http://10.1.2.3:3000','http://192.168.0.5:3000']);
   assert.deepEqual(lanOrigins(all,()=>{throw Error('denied');}),[]);
   assert.deepEqual(lanOrigins({address:'127.0.0.1',port:3000},interfaces),[]);
-  assert.match(qrMark(urls[1]+'/?room=FF5G'),/^<svg/);
   const request=(remoteAddress,host)=>({socket:{remoteAddress},headers:{host}});
   assert.ok(localBrowser(request('127.0.0.1','localhost:3000')));
   assert.ok(!localBrowser(request('192.168.0.5','localhost:3000')));

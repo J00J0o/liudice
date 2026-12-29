@@ -38,7 +38,7 @@ test('六骰来自各个方位，不会固定靠一条盘边或聚成一团',()=
  }
  assert.ok(oneSide<60);
 });
-test('已压缩的联机首屏可重新验证缓存，扫码模块按需加载',async t=>{
+test('已压缩的联机首屏可重新验证缓存，不再提供扫码模块',async t=>{
  const {baseUrl}=await startTestApp(t);
  const r=await fetch(baseUrl+'/js/app.js',{headers:{'Accept-Encoding':'gzip'}});
  assert.equal(r.headers.get('content-encoding'),'gzip');
@@ -52,8 +52,7 @@ test('已压缩的联机首屏可重新验证缓存，扫码模块按需加载',
  const raw=await fetch(baseUrl+'/js/app.js',{headers:{'Accept-Encoding':'gzip;q=0'}});
  assert.equal(raw.headers.get('content-encoding'),null);
  assert.equal(await raw.text(),app);
- const scanner=await (await fetch(baseUrl+'/js/scanner.js')).text();
- assert.doesNotMatch(scanner,/^import .+decoder\.js/m);
- assert.match(scanner,/await import\('\.\/decoder\.js'\)/);
+  for(const gone of ['scanner.js','decoder.js','qr.js','peer.js','signal.js']){
+    assert.equal((await fetch(baseUrl+'/js/'+gone)).status,404,gone);
+  }
 });
-

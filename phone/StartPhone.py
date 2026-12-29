@@ -1,4 +1,4 @@
-"""Optional phone launcher for browsers that do not run HTML file attachments.
+"""Optional phone launcher for the offline same-device edition.
 Only the five game assets and service worker are served, only on this device.
 No dependencies, shell invocation, remote software or network access required.
 """
@@ -59,7 +59,7 @@ def main():
         print("本机端口已使用。如果游戏已启动，直接打开", URL)
         return
     print("落日骰馆 · 在这部手机的浏览器打开", URL, flush=True)
-    print("只供本机读取游戏。游戏配对请使用房间里的邀请二维码。", flush=True)
+    print("只供本机打开离线同机双人游戏，不提供局域网联机。", flush=True)
     print("要退出启动器可停止脚本。", flush=True)
     threading.Timer(.5,open_game).start()
     try:
@@ -69,4 +69,3 @@ def main():
         pass
 if __name__ == "__main__":
     main()
-
