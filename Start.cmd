@@ -3,6 +3,8 @@ chcp 65001 >nul
 cd /d "%~dp0"
 title 落日骰馆 · 联机大厅（请保持本窗口开启）
 
+if not exist "phone\Lan.py" goto :try_node
+
 where python >nul 2>nul
 if not errorlevel 1 (
   echo [落日骰馆] 正在启动局域网联机大厅...
@@ -21,8 +23,13 @@ if not errorlevel 1 (
   goto :ended
 )
 
+:try_node
 where node >nul 2>nul
 if not errorlevel 1 (
+  if not exist "phone\Lan.py" (
+    echo [落日骰馆] 首次运行，正在生成局域网与离线文件...
+    node tools\standalone.mjs
+  )
   echo [落日骰馆] 正在启动在线大厅...
   echo 请用浏览器打开下方显示的本机地址，手机使用局域网地址。
   echo 关闭本窗口或按 Ctrl+C 即可停止大厅。
