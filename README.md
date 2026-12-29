@@ -33,6 +33,8 @@ npm start
 
 ## 不装 Node 也能玩
 
+Windows 用户也可以直接双击项目根目录的 `Start.cmd`：它会优先用已安装的 Python 启动局域网联机大厅并自动打开浏览器，没有 Python 时再尝试 Node.js。用这个方式启动的是**联机大厅**，不是离线 `play.html`。
+
 在仓库目录执行一次构建：
 
 ```bash
