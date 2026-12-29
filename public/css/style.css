@@ -797,6 +797,26 @@ body.pairing {overflow:hidden}
 }
 
 
+.offline-entrance .inn-cap{gap:8px;white-space:nowrap;padding-inline:0}
+.offline-entrance .inn-cap small{flex-shrink:0;font-size:13px;letter-spacing:.05em}
+.offline-entrance .inn-cap .flourish{min-width:0;flex:1;width:auto;opacity:.7}
+.offline-entrance .entry-compact{min-height:64px;padding:8px 15px}
+.offline-entrance .entry-compact .entry-glyph{width:41px;height:41px}
+.offline-entrance .entry-compact .entry-glyph .ico{width:22px;height:22px}
+.offline-entrance .entry-compact .entry-copy b{font-size:19px}
+.offline-entrance .entry-compact .entry-copy small{font-size:12px}
+.offline-entrance>.hint{margin:0;text-align:center;font-size:13px;line-height:1.55}
+.server-hall{border-top:1px solid #834b2a88;padding-top:7px;font-size:13px}
+.server-hall summary{display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 2px;color:#f0c78f;text-align:center;line-height:1.5;list-style:none}
+.server-hall summary::-webkit-details-marker{display:none}
+.server-hall summary::after{content:"▾";font-size:12px;opacity:.8}
+.server-hall[open] summary::after{content:"▴"}
+.server-hall .hint{margin:4px 0 6px;text-align:left;font-size:12.5px;line-height:1.6;color:#d9b79a}
+.server-hall .welcome-form{gap:10px}
+.server-hall .field{gap:5px}
+.server-hall .text-input{min-height:42px;padding:7px 10px;font-size:14px}
+.server-hall .btn.primary{min-height:46px;padding:8px 14px;font-size:15px}
+.server-hall .error{margin:0;font-size:12.5px}
 .rapid .inn-links,.offline-entrance .inn-links{gap:0;margin-inline:0}
 .rapid .inn-links .inn-back,.offline-entrance .inn-links .inn-back{gap:5px;font-size:clamp(12px,3.4vw,15px);white-space:nowrap}
 .rapid .inn-links .ico,.offline-entrance .inn-links .ico{flex-shrink:0;width:18px;height:18px}

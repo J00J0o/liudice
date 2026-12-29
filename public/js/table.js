@@ -16,7 +16,7 @@ function canvasContext(canvas,w,h) {
 // Sparse flecks kicked out of the suede. The rim emits them back into the
 // tray, while a floor hit scatters them around the contact patch.
 function drawDust(c,cam,plan,time){
-  if(time>(plan.single?2260:835))return;
+  if(time>(plan.single?LAST.stop-200:MULTI.land+30))return;
   const {size:s}=plan.m;
   c.save();
   for(const e of plan.contacts){
@@ -46,8 +46,9 @@ function drawDust(c,cam,plan,time){
 // A short directional highlight at release. Its length follows actual speed.
 // No compositing of old frames, so slow devices never accumulate ghost dice.
 function drawRush(c,cam,d,s,time){
-  if(time>=248)return;
-  const speed=Math.hypot(d.vx,d.vy),v=clamp(speed*38/s-.31)*clamp((248-time)/95);
+  const rush=MULTI.land*248/805;
+  if(time>=rush)return;
+  const speed=Math.hypot(d.vx,d.vy),v=clamp(speed*38/s-.31)*clamp((rush-time)/(rush*95/248));
   if(v<.1)return;
   const p=project(cam,d.x,d.y,d.z);
   c.save();c.translate(p.x,p.y);c.rotate(Math.atan2(d.vy,d.vx));
@@ -83,7 +84,7 @@ export function drawTable(el,faces,key,time,selected,mode='game') {
   }
   const plan=cache.plan;
   const {cam,dice}=sample(plan,time);
-  if(time<(plan.single?2000:800)){
+  if(time<(plan.single?LAST.stop-460:MULTI.land-5)){
     const impact=recoil(plan,time);
     cam.x-=impact.x;cam.y-=impact.y;
   }

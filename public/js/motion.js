@@ -1,8 +1,9 @@
 import {simulate,rotationAt,HZ,WALL_X,WALL_Y} from './rigid.js';
 // World units are CSS pixels at the original viewing distance. z = 0 is the felt.
 // Camera movement changes projection for every layer, including the raised wood.
-export const MULTI = { land: 805, gather: 910, slide: 300, stagger: 20 };
-export const LAST = { wide: 460, stop: 2460 };
+// Keep the natural roll, the ascending gather and the final-die push in one place.
+export const MULTI = { land: 1120, gather: 1240, slide: 360, stagger: 24 };
+export const LAST = { wide: 620, stop: 3400 };
 export const rollTime = n => n === 1 ? LAST.stop : MULTI.gather + MULTI.slide + MULTI.stagger * (n - 1);
 export const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
 const mix = (a,b,t) => t<=0 ? a : t>=1 ? b : a+(b-a)*t;

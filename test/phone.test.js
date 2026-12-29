@@ -95,8 +95,14 @@ test('正式版手动选骰，独立文件不加载远程资源',()=>{
   const html=fs.readFileSync(new URL('../play.html',import.meta.url),'utf8');
   assert.doesNotMatch(app,/auto-pick|autoPickScoringDice|最优组合|看最后一搏|一键试玩/);
   assert.match(app,/data-action="toggle-die"/);
+  assert.doesNotMatch(app,/data-screen="practice"/);
+  assert.match(app,/#practice/);
+  assert.match(app,/choice\('host','create','创建房间'/);
+  assert.match(app,/choice\('guest','scan','加入房间'/);
+  assert.doesNotMatch(app,/粘贴朋友分享的网址/);
+  assert.match(app,/class="server-hall"/);
   assert.match(html,/同机双人/);assert.match(html,/创建房间/);assert.match(html,/加入房间/);
+  assert.match(html,/不用先填网址/);
   assert.doesNotMatch(html,/data:video\/mp4|<script[^>]* src=|<link[^>]+href="https?:\/\//i);
   assert.doesNotMatch(html,/["\'](?:stun|turn):/i);
 });
-

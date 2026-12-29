@@ -17,11 +17,12 @@ test('普通投掷保持完整视角，先散落，后按点数升序排列，�
     for(let n=2;n<=6;n++){
       const input=faces.slice(0,n);
       const plan=makePlan(m,input,'A378-24');
-      assert.ok(plan.total<1350);
+      assert.ok(plan.total<2000);
+      assert.ok(plan.total===rollTime(n));
       const land=sample(plan,MULTI.land);
       assert.deepEqual(land,sample(plan,MULTI.gather));
       assert.notDeepEqual(land,sample(makePlan(m,input,'A378-25'),MULTI.land));
-      for(const t of [0,280,MULTI.land,935,rollTime(n)]){
+      for(const t of [0,280,MULTI.land,MULTI.gather+25,rollTime(n)]){
         const {cam}=sample(plan,t);
         assert.equal(cam.height,cam.f);
         assert.equal(cam.x,0);
@@ -111,11 +112,11 @@ test('邀请只用本机提供的局域网地址，网卡不可读时仍可进�
 
 test('最后一搏快速出手、砸盘、撞边回弹，碰撞声和短促回震跟随接触时刻',()=>{
   const m=metrics(370,328),plan=makePlan(m,[5],'saloon-7');
-  const at=t=>sample(plan,t).dice[0],a=at(0),b=at(95);
+  const at=t=>sample(plan,t).dice[0],a=at(0),b=at(135);
   assert.ok(Math.hypot(b.x-a.x,b.y-a.y)>100);
   const floor=plan.contacts.find(c=>c.kind==='floor');
   const rail=plan.contacts.find(c=>c.kind==='rail');
-  assert.ok(floor.t<170&&floor.t<rail.t&&rail.t<LAST.wide);
+  assert.ok(floor.t<LAST.wide*.37&&floor.t<rail.t&&rail.t<LAST.wide);
   assert.equal(at(floor.t).lift,0);
   // With 3D contact the first rail is allowed to interrupt a low bounce.
   assert.ok(at(rail.t).lift>=0);

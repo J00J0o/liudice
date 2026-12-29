@@ -1421,12 +1421,12 @@ function renderWelcome(){
       <button type="submit" id="joinNow" class="entry entry-jade">${icon('join')}<span>加入</span></button>
     </form>
     <p id="joinStatus" role="status" class="${w.error?'error':'hint'}" ${!w.error&&!S.busy?'hidden':''}>${esc(w.error||(S.busy?'正在连接牌桌…':''))}</p>
-    <div class="inn-links">${nav('local','pair','同机双人')}${nav('practice','dice','试掷')}${nav('about','book','联机帮助')}</div>
+    <div class="inn-links">${nav('local','pair','同机双人')}${nav('about','book','联机帮助')}</div>
   </div>`;
   const guide=`<div class="inn-desk how-to"><div class="eyebrow">SUNSET SALOON · 4.0</div>
     <h2>四个数字，围坐一桌</h2><p><b>房主</b>　点「创建房间」，把四位房间码告诉朋友。在房间里设定目标分，至少两人在线就能开局。</p>
     <p><b>朋友</b>　打开同一个大厅网址，输入四个数字后点「加入」。也能点邀请链接直接填好房间码。</p>
-    <p><b>局域网</b>　同一 Wi-Fi 下打开房主提供的局域网网址。使用互联网网址时，大家可以不在同一个网络。</p>
+    <p><b>大厅网址</b>　由运行开桌程序的设备或已部署的网站提供，不是朋友随意给的私人链接。直接打开同一个网址后，输入四位房间码就能加入；同一 Wi-Fi 下可打开房主显示的局域网网址，使用互联网网址时大家不必在同一网络。</p>
     <details><summary>输对了房间码，仍然找不到房间</summary><p>核对大厅网址，切勿把 localhost 或 127.0.0.1 发给朋友。开局后新玩家不能加入。刷新原标签页可以尝试恢复原座位。</p></details>
     <p class="hint">房间码只有四位，请只告诉朋友。开局前请核对名单。</p>${nav('home','hat','返回大厅')}</div>`;
   updateView(appEl,`<div class="welcome frontier instant">${renderTopbar()}
@@ -2251,30 +2251,29 @@ function phoneWelcome(){
     guest?'打开房主出示的邀请，生成回执给房主扫。也支持相册和粘贴连接码。':'两人轮流使用这台设备，不需要网络。昵称可留空。';
   const err=w.error?`<p class="error" role="alert">${esc(w.error)}</p>`:'';
   let right;
-  if(screen==='home'){
+  if(screen==='home'||screen==='direct'){
     let saved='';try{saved=localStorage.getItem('saloon4:address')||'';}catch{}
     right=`<div class="inn-desk offline-entrance">
-      <div class="inn-cap"><span>四位码联机</span>${flourish()}</div>
-      <form id="serverForm" class="welcome-form">
-        <label class="field"><span>大厅网址</span><input id="serverUrl" aria-label="大厅网址" class="text-input" inputmode="url" autocomplete="off" autocapitalize="off" placeholder="粘贴朋友分享的网址" value="${esc(w.server||saved)}"></label>
-        ${err}
-        <button type="submit" class="btn primary">${icon('net')}打开联机大厅</button>
-      </form>
-      <p class="hint">首次联机先打开同一个网址。局域网可运行包内的开桌程序，或直接在浏览器打开它显示的网址。</p>
-      ${choice('local','pair','同机双人','共用屏幕 · 轮流投掷')}
-      <div class="inn-links">${nav('practice','dice','试掷')}${nav('direct','scan','离线直连')}${nav('guide','book','直连帮助')}</div>
-    </div>`;
-  }else if(screen==='direct'){
-    right=`<div class="inn-desk">
-      <div class="inn-cap"><span>牌桌大厅</span>${flourish()}</div>
-      ${choice('host','create','创建房间','本机当房主 · 2–10 人','entry-gold')}
-      ${choice('guest','scan','加入房间','扫邀请 · 出示回执','entry-jade')}
-      ${choice('local','pair','同机双人','共用屏幕 · 轮流投掷')}
-      <div class="inn-links">${nav('guide','book','连接帮助')}${nav('home','hat','返回大厅')}</div>
+      <div class="inn-cap"><span>联机房间</span>${flourish()}<small>免服务器</small></div>
+      ${choice('host','create','创建房间','同一 Wi-Fi · 扫码邀请朋友入座','entry-gold')}
+      ${choice('guest','scan','加入房间','扫房主邀请 · 出示回执','entry-jade')}
+      ${choice('local','pair','同机双人','共用屏幕 · 轮流投掷','entry-compact')}
+      <p class="hint">不用先填网址。房主点「创建房间」，朋友点「加入房间」扫码即可。</p>
+      <details class="server-hall" ${saved||w.error?'open':''}>
+        <summary>使用四位码联机大厅（需已有大厅网址）</summary>
+        <p class="hint">电脑运行 Start.cmd 或手机运行 Lan.py 开桌程序时，程序会显示大厅网址；已部署的网站则直接打开站点。只打开本文件时，用上面的扫码直连即可，无需填写。</p>
+        <form id="serverForm" class="welcome-form">
+          <label class="field"><span>大厅网址</span><input id="serverUrl" aria-label="大厅网址" class="text-input" inputmode="url" autocomplete="off" autocapitalize="off" placeholder="例如 http://192.168.1.8:3000" value="${esc(w.server||saved)}"></label>
+          ${err}
+          <button type="submit" class="btn primary">${icon('net')}打开四位码大厅</button>
+        </form>
+      </details>
+      <div class="inn-links">${nav('guide','book','直连帮助')}</div>
     </div>`;
   }else if(screen==='guide'){
     right=`<div class="inn-desk how-to"><div class="eyebrow">SUNSET SALOON · 4.0</div>
       <h2>围坐一桌</h2>
+      <p><b>入口</b>　主界面的「创建房间」「加入房间」是同一 Wi-Fi 下的免服务器直连，不用填写网址。四位码联机大厅需要先有大厅网址，它来自开桌程序或已部署的网站，不是朋友的私人链接。</p>
       <p><b>① 同一网络</b>　每人打开这份游戏，连同一 Wi-Fi，并允许本地网络访问。热点需允许设备互访。</p>
       <p><b>② 一人一码</b>　房主创建房间。朋友选「加入房间」扫邀请，房主再扫朋友的回执。下一位使用新邀请。</p>
       <p><b>③ 开局</b>　两人入座就能开始。房主保持前台，刷新或离开会解散整桌。断线后可让房主重新邀请，用原页面配对恢复座位。</p>
@@ -2298,7 +2297,7 @@ function phoneWelcome(){
       ${guest?'':`<div class="field"><span>目标分　<small>先到者胜</small></span>${presetGroup(w.target,'welcome-target')}</div>`}
       ${err}<p class="help">${advice}</p>
       <button id="directGo" class="submit-btn btn primary" type="submit">${icon(guest?'scan':host?'create':'dice')}${guest?'接收邀请':host?'建房并邀请':'开始同机对局'}</button>
-      ${nav(local?'home':'direct','hat',local?'返回大厅':'返回直连')}
+      ${nav('home','hat','返回大厅')}
     </form>`;
   }
   const label=local?'两人同机，轮流出手。':'各用手机联机，或同机轮流投掷';
@@ -2312,6 +2311,9 @@ function phoneWelcome(){
 
 function init() {
   bindEvents();
+  const params = new URLSearchParams(window.location.search);
+  const devPractice=location.hash.toLowerCase()==='#practice'||params.get('dev')==='practice';
+  if(devPractice && !params.get('room'))S.welcome.screen='practice';
   window.addEventListener('resize', scheduleTrayLayout);
   window.addEventListener('orientationchange', () => {
     window.setTimeout(scheduleTrayLayout, 120);
@@ -2330,7 +2332,6 @@ function init() {
     renderWelcome();return;
   }
   loadInvitation();
-  const params = new URLSearchParams(window.location.search);
   const rawRoom=(params.get('room')||'').trim();
   const urlRoom = /^[0-9０-９]{4}$/.test(rawRoom) ? normalizeCodeInput(rawRoom) : '';
   const current = loadCurrent();
