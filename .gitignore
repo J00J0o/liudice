@@ -1,8 +1,9 @@
 node_modules/
-.tmp-*
 .env
 .env.*
-!.env.example
-npm-debug.log*
+*.log
+__pycache__/
 .DS_Store
-Thumbs.db
+play.html
+phone/Lan.py
+phone/index.html

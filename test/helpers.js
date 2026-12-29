@@ -29,9 +29,13 @@ export async function startTestApp(t, overrides = {}) {
 
 export async function api(baseUrl, path, body, method) {
   const hasBody = body !== undefined;
+  // undici can trip on gzip responses from the HTTP/1.0 Python LAN server;
+  // tests do not need compression, so request the plain body.
+  const headers = { 'Accept-Encoding': 'identity' };
+  if (hasBody) headers['Content-Type'] = 'application/json';
   const response = await fetch(baseUrl + path, {
     method: method || (hasBody ? 'POST' : 'GET'),
-    headers: hasBody ? { 'Content-Type': 'application/json' } : undefined,
+    headers,
     body: hasBody ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined,
   });
   const text = await response.text();
@@ -61,10 +65,11 @@ export class SseClient {
 
   async connect() {
     this.controller = new AbortController();
-    const url = `${this.baseUrl}/api/stream?room=${encodeURIComponent(this.creds.roomCode)}&token=${encodeURIComponent(this.creds.token)}`;
+    const url = `${this.baseUrl}/api/stream`;
     this.response = await fetch(url, {
       signal: this.controller.signal,
-      headers: { Accept: 'text/event-stream' },
+      method:'POST',headers: { Accept: 'text/event-stream', 'Content-Type': 'application/json' },
+      body: JSON.stringify({roomCode:this.creds.roomCode,token:this.creds.token}),
     });
     this.status = this.response.status;
     if (!this.response.ok) {

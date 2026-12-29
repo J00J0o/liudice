@@ -1,7 +1,7 @@
 /**
  * 启动入口：node index.js
  */
-import os from 'node:os';
+import {lanOrigins} from './lan.js';
 import { createApp } from './server.js';
 
 const app = createApp();
@@ -18,18 +18,13 @@ app.server.on('error', (error) => {
 });
 
 app.server.listen(port, host, () => {
-  console.log('\n  🎲 六骰 · FARKLE 已启动');
-  console.log(`  本机访问：   http://localhost:${port}`);
-  if (host === '0.0.0.0' || host === '::') {
-    for (const list of Object.values(os.networkInterfaces())) {
-      for (const item of list || []) {
-        if (item.family === 'IPv4' && !item.internal) {
-          console.log(`  局域网访问： http://${item.address}:${port}`);
-        }
-      }
-    }
-  }
-  console.log('  同一 Wi-Fi 下可用局域网地址加入；跨网络对战请部署到公网或使用内网穿透。');
+  console.log('\n  🎲 落日骰馆 · FARKLE 已启动');
+  const urlHost=host==='0.0.0.0'||host==='::'?'localhost':host.includes(':')?'['+host+']':host;
+  console.log(`  本机访问：   http://${urlHost}:${port}`);
+  const origins=lanOrigins(app.server.address());
+  for(const address of origins) console.log('  局域网访问：',address);
+  if(!origins.length&&(host==='0.0.0.0'||host==='::'))console.log('  未自动检测到可分享的地址。可手动打开 http://电脑的局域网IP:'+port+' 后建房。');
+  console.log('  同一 Wi-Fi 的手机打开局域网地址，建房后输入四个数字入座。');
   console.log('  房间保存在内存中，重启服务会清空进行中的对局。\n');
 });
 

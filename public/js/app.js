@@ -1,62 +1,29 @@
-/* 六骰 · Farkle 前端单页应用（零依赖 ES Module） */
-import { scoreExact, SCORE_GUIDE, bestSelection } from './scoring.js';
+import {PhoneTable} from './peer.js';
+import {canConnect,readSignal} from './signal.js';
+import {cameraReader,scanFile} from './scanner.js';
+import {validateName,randomKey} from './engine.js';
+import {qrMark} from './qr.js';
+/* 落日骰馆 · Farkle */
+import {scoreExact,SCORE_GUIDE} from './scoring.js';
+import {arrange,rollTime,MULTI} from './motion.js';
+import {drawTable} from './table.js';
+import {prepareThrow,warmSolver} from './prepare.js';
+import {icon,flourish,sunset} from './marks.js';
+import {startLocal,localAction} from './passplay.js';
+
+const standalone=document.documentElement.hasAttribute('data-standalone');
+let storage;
+try{storage=window.sessionStorage;}catch{}
 
 const appEl = document.getElementById('app');
 const modalRoot = document.getElementById('modalRoot');
 const toastRoot = document.getElementById('toastRoot');
 
-const ROOM_KEY_PREFIX = 'liudice:room:';
-const CURRENT_KEY = 'liudice:current';
+const ROOM_KEY_PREFIX = 'saloon4:room:';
+const CURRENT_KEY = 'saloon4:current';
 const SOUND_KEY = 'liudice:sound';
 
-const TARGET_PRESETS = [5000, 10000, 15000, 20000];
-const LOG_ICONS = {
-  join: '👋',
-  leave: '🚪',
-  kick: '👢',
-  info: 'ℹ️',
-  start: '🎬',
-  roll: '🎲',
-  keep: '✋',
-  bank: '💰',
-  bust: '💥',
-  win: '🏆',
-};
-const CONFETTI_COLORS = ['#ffc55f', '#55e2c2', '#ff7466', '#9a93ff', '#fff2c9', '#6fb9ff'];
-
-/* 骰盘里每颗骰子都由一个真正的 3D 立方体组成：六个面固定渲染，
-   通过旋转立方体把目标点数朝向镜头。相对面点数之和为 7。 */
-const DIE_FACES = [
-  ['front', 1],
-  ['back', 6],
-  ['right', 3],
-  ['left', 4],
-  ['top', 5],
-  ['bottom', 2],
-];
-const FACE_PIPS = {
-  1: [[2, 2]],
-  2: [[1, 1], [3, 3]],
-  3: [[1, 1], [2, 2], [3, 3]],
-  4: [[1, 1], [3, 1], [1, 3], [3, 3]],
-  5: [[1, 1], [3, 1], [2, 2], [1, 3], [3, 3]],
-  6: [[1, 1], [3, 1], [1, 2], [3, 2], [1, 3], [3, 3]],
-};
-const FACE_ROTATION = {
-  1: [0, 0],
-  2: [90, 0],
-  3: [0, -90],
-  4: [0, 90],
-  5: [-90, 0],
-  6: [0, 180],
-};
-const ROLL_TIMING = Object.freeze({
-  launch: 560,
-  settle: 440,
-  scatterHold: 260,
-  gather: 470,
-  stagger: 32,
-});
+const TARGET_PRESETS = [2000, 5000, 10000, 15000];
 
 const S = {
   state: null,
@@ -71,22 +38,21 @@ const S = {
   busy: false,
   rolling: false,
   rollAnim: null,
-  rollAnimSeq: 0,
-  pendingState: null,
+  local:false,direct:null,
+  waiting:[],
   selected: new Set(),
   selectionKey: '',
   maxLogId: 0,
   dismissedWinKey: null,
   rulesOpen: false,
   soundOn: loadSoundPref(),
-  welcome: { tab: 'create', name: '', joinCode: '', target: 10000, error: '' },
+  welcome: { tab: 'create', mode:'online', name2:'', name: '', joinCode: '', target: 10000, error: '' },
   resume: null,
   targetDraft: null,
 };
 
 /* ---------------------------------------------------------------- 基础工具 */
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function esc(value) {
   return String(value ?? '')
@@ -105,14 +71,11 @@ function formatNum(value) {
     .replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
-function formatClock(ts) {
-  const date = new Date(ts);
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-}
-
 function hueFor(id) {
   let hash = 0;
   for (const ch of String(id || '')) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+  if(id==='seat0')return 12;
+  if(id==='seat1')return 166;
   return hash % 360;
 }
 
@@ -147,7 +110,7 @@ function storageRemove(storage, key) {
 }
 
 function loadSoundPref() {
-  const stored = storageGet(window.localStorage, SOUND_KEY);
+  let stored; try {stored = storageGet(window.localStorage, SOUND_KEY);} catch {}
   return stored !== 'off';
 }
 
@@ -155,7 +118,7 @@ function validCreds(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const roomCode = String(raw.roomCode || '').trim().toUpperCase();
   const token = String(raw.token || '');
-  if (!/^[A-Z0-9]{4}$/.test(roomCode) || !token) return null;
+  if (!/^\d{4}$/.test(roomCode) || !token) return null;
   return {
     roomCode,
     token,
@@ -165,7 +128,7 @@ function validCreds(raw) {
 }
 
 function loadCreds(roomCode) {
-  const raw = storageGet(window.sessionStorage, `${ROOM_KEY_PREFIX}${roomCode}`);
+  const raw = storageGet(storage, `${ROOM_KEY_PREFIX}${roomCode}`);
   if (!raw) return null;
   try {
     return validCreds(JSON.parse(raw));
@@ -175,7 +138,7 @@ function loadCreds(roomCode) {
 }
 
 function loadCurrent() {
-  const raw = storageGet(window.sessionStorage, CURRENT_KEY);
+  const raw = storageGet(storage, CURRENT_KEY);
   if (!raw) return null;
   try {
     return validCreds(JSON.parse(raw));
@@ -186,14 +149,14 @@ function loadCurrent() {
 
 function saveCreds(creds) {
   const payload = JSON.stringify(creds);
-  storageSet(window.sessionStorage, `${ROOM_KEY_PREFIX}${creds.roomCode}`, payload);
-  storageSet(window.sessionStorage, CURRENT_KEY, payload);
+  storageSet(storage, `${ROOM_KEY_PREFIX}${creds.roomCode}`, payload);
+  storageSet(storage, CURRENT_KEY, payload);
 }
 
 function clearSavedRoom(roomCode) {
-  storageRemove(window.sessionStorage, `${ROOM_KEY_PREFIX}${roomCode}`);
+  storageRemove(storage, `${ROOM_KEY_PREFIX}${roomCode}`);
   const current = loadCurrent();
-  if (!current || current.roomCode === roomCode) storageRemove(window.sessionStorage, CURRENT_KEY);
+  if (!current || current.roomCode === roomCode) storageRemove(storage, CURRENT_KEY);
 }
 
 function setUrlRoom(roomCode) {
@@ -205,15 +168,25 @@ function setUrlRoom(roomCode) {
 }
 
 async function post(path, body) {
+  if(S.direct)return S.direct.request(path,body,S.state);
+  if(S.local){
+    if(path!=='/api/action')throw Error('请先离开同机对局');
+    return {state:localAction(S.state,body)};
+  }
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),16000);
   let res;
   try {
     res = await fetch(path, {
+      signal:controller.signal,
+      cache:'no-store',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body ?? {}),
     });
   } catch {
-    const error = new Error('连不上服务器，请检查网络后重试');
+    clearTimeout(timeout);
+    const error = new Error(controller.signal.aborted?'大厅连接超时，请稍后重试':'连不上大厅，请检查网址和网络后重试');
     error.status = 0;
     error.code = 'NETWORK';
     throw error;
@@ -224,8 +197,9 @@ async function post(path, body) {
   } catch {
     /* ignore non-json */
   }
+  clearTimeout(timeout);
   if (!res.ok || !data.ok) {
-    const error = new Error(data.error || `请求失败（${res.status}）`);
+    const error = new Error(data.error || (res.status===404||res.ok?'该网址没有运行联机服务，请打开开桌程序给出的网址':`请求失败（${res.status}）`));
     error.status = res.status;
     error.code = data.code || 'UNKNOWN';
     throw error;
@@ -249,14 +223,20 @@ function toast(message, type = '') {
 
 let audioCtx = null;
 let noiseBuf = null;
+let soundBus = null;
 
 function getAudio() {
   if (!S.soundOn) return null;
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;
   try {
-    if (!audioCtx) audioCtx = new AC();
-    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    if (!audioCtx) {
+      const ctx = new AC();
+      soundBus = ctx.createGain();
+      soundBus.connect(ctx.destination);
+      audioCtx = ctx;
+    }
+    if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') audioCtx.resume().catch(() => {});
     return audioCtx;
   } catch {
     return null;
@@ -276,7 +256,7 @@ function tone(freq, start, dur, type = 'sine', vol = 0.05, slideTo = null) {
     gain.gain.setValueAtTime(0.0001, t0);
     gain.gain.exponentialRampToValueAtTime(vol, t0 + 0.015);
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(soundBus);
     osc.start(t0);
     osc.stop(t0 + dur + 0.03);
   } catch {
@@ -284,77 +264,108 @@ function tone(freq, start, dur, type = 'sine', vol = 0.05, slideTo = null) {
   }
 }
 
-function rattle() {
+// 短噪声模拟绒面擦过和硬质棱角碰撞。音频时钟调度，动画不等待音频。
+function diceFoley(stage, count, power) {
   const ctx = getAudio();
-  if (!ctx) return;
+  if (!ctx || ctx.state !== 'running' || document.hidden) return;
   try {
     if (!noiseBuf) {
-      const len = Math.floor(ctx.sampleRate * 0.12);
-      noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
-      const data = noiseBuf.getChannelData(0);
-      for (let i = 0; i < len; i += 1) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      noiseBuf = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.24), ctx.sampleRate);
+      const samples = noiseBuf.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
     }
-    const t0 = ctx.currentTime;
-    for (let i = 0; i < 5; i += 1) {
+    const now = ctx.currentTime;
+    function hit(delay, hz, length, volume, q = 1.1) {
+      const t = now + delay;
       const src = ctx.createBufferSource();
       src.buffer = noiseBuf;
       const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
-      filter.frequency.value = 700 + i * 260;
-      filter.Q.value = 0.8;
-      const gain = ctx.createGain();
-      const start = t0 + i * 0.055;
-      gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.exponentialRampToValueAtTime(0.16, start + 0.01);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.09);
-      src.connect(filter).connect(gain).connect(ctx.destination);
-      src.start(start);
-      src.stop(start + 0.11);
+      filter.frequency.setValueAtTime(hz * (0.92 + 0.16 * Math.random()), t);
+      filter.frequency.exponentialRampToValueAtTime(hz * 0.62, t + length);
+      filter.Q.value = q;
+      const out = ctx.createGain();
+      out.gain.setValueAtTime(0, t);
+      out.gain.linearRampToValueAtTime(volume, t + Math.min(0.009, length * 0.07));
+      out.gain.exponentialRampToValueAtTime(0.0001, t + length);
+      src.connect(filter).connect(out).connect(soundBus);
+      src.start(t, Math.random() * 0.03, length);
     }
-  } catch {
-    /* ignore audio errors */
-  }
+    function clack(t, level) {
+      hit(t, 3150, 0.035, 0.48 * level, 1.7);
+      hit(t, 810, 0.080, 0.68 * level, 2.6);
+      hit(t, 275, 0.115, 0.64 * level, 1.4);
+    }
+    // Short, non-tonal wooden body resonance beneath the sharp ivory click.
+    // The high partial keeps small phone speakers articulate.
+    function wood(t,hz,seconds,gain){
+      const start=now+t;
+      const o=ctx.createOscillator(),env=ctx.createGain();
+      o.frequency.setValueAtTime(hz*(.948+Math.random()*.10),start);
+      o.frequency.exponentialRampToValueAtTime(hz*.62,start+seconds*.55);
+      env.gain.setValueAtTime(.0001,start);
+      env.gain.linearRampToValueAtTime(gain,start+.0013);
+      env.gain.exponentialRampToValueAtTime(.0001,start+seconds);
+      o.connect(env).connect(soundBus);o.start(start);o.stop(start+seconds+.01);
+    }
+    const level=power??({roll:.4,soft:.24,settle:.61}[stage]||.7);
+    if(stage==='launch'){
+      hit(0,1800,.152,.39,.61);
+      hit(.019,740,.126,.32,.66);
+      clack(.006,.55);
+      if(count>1)clack(.042,.39);
+    }else if(stage==='slide'){
+      hit(0,1250,.19,.21,.6);
+      hit(.092,720,.18,.19,.7);
+    }else if(stage==='floor'){
+      wood(0,197,.144,.174*level);
+      wood(.001,461,.055,.066*level);
+      clack(0,level);
+      hit(.001,1780,.046,.48*level,1.2);
+    }else if(stage==='rail'){
+      wood(0,318,.102,.118*level);
+      wood(.004,152,.12,.088*level);
+      clack(0,level*1.12);
+      hit(.002,4090,.023,.53*level,1.15);
+    }else if(stage==='knock'){
+      hit(0,3980,.026,.87*level,1.72);
+      hit(0,1400,.041,.66*level,1.37);
+      if(count>1)clack(.014,level*.5);
+    }else{
+      clack(0,level);
+      if(stage==='settle')wood(0,251,.086,.071*level);
+      if(stage==='roll'&&level>.38)hit(.011,634,.082,.28*level,.71);
+    }
+
+  } catch { /* 无音频设备时仅播放画面 */ }
 }
 
 function playEventSound(kind) {
   if (!S.soundOn) return;
-  switch (kind) {
-    case 'roll':
-      rattle();
-      break;
-    case 'keep':
-      tone(620, 0, 0.08, 'triangle', 0.035);
-      break;
-    case 'bank':
-      tone(660, 0, 0.12, 'sine', 0.05);
-      tone(880, 0.09, 0.17, 'sine', 0.05);
-      break;
-    case 'bust':
-      tone(260, 0, 0.28, 'sawtooth', 0.045, 90);
-      tone(170, 0.16, 0.3, 'square', 0.03, 64);
-      break;
-    case 'win':
-      [523.25, 659.25, 783.99, 1046.5].forEach((freq, index) => {
-        tone(freq, index * 0.11, 0.32, 'triangle', 0.055);
-      });
-      tone(1318.5, 0.44, 0.55, 'sine', 0.04);
-      break;
-    default:
-      break;
-  }
+  if(kind==='bank'||kind==='win')diceFoley('settle',2);
+  if(kind==='bust')tone(128,0,.17,'sine',.042,66);
+  if(kind==='keep')diceFoley('soft',1);
 }
 
 function updateSoundButtons() {
   document.querySelectorAll('[data-action="sound"]').forEach((btn) => {
     btn.classList.toggle('off', !S.soundOn);
     btn.setAttribute('aria-label', S.soundOn ? '关闭音效' : '开启音效');
-    btn.innerHTML = `<span aria-hidden="true">${S.soundOn ? '🔊' : '🔇'}</span><span class="icon-btn-label">${S.soundOn ? '音效 开' : '音效 关'}</span>`;
+    btn.innerHTML=soundMark();
   });
 }
 
 function toggleSound() {
   S.soundOn = !S.soundOn;
-  storageSet(window.localStorage, SOUND_KEY, S.soundOn ? 'on' : 'off');
+  try {storageSet(window.localStorage, SOUND_KEY, S.soundOn ? 'on' : 'off');} catch {}
+  if (!S.soundOn && soundBus) {
+    // 断开旧总线，重新开启时不会听到已排程的尾音。
+    try {
+      soundBus.disconnect();
+      soundBus = audioCtx.createGain();
+      soundBus.connect(audioCtx.destination);
+    } catch { /* 静音失败也不打断对局 */ }
+  }
   updateSoundButtons();
   if (S.soundOn) {
     getAudio();
@@ -367,10 +378,6 @@ function toggleSound() {
 
 function getPlayer(id) {
   return S.state?.players.find((p) => p.id === id) || null;
-}
-
-function maxLogIdOf(state) {
-  return (state?.log || []).reduce((max, entry) => Math.max(max, entry.id || 0), 0);
 }
 
 function selectKeyOf(state) {
@@ -388,7 +395,6 @@ function acceptState(newState, { silent = false, force = false } = {}) {
   if (!newState) return;
   const prev = S.state;
   if (!force && prev && newState.version <= prev.version) {
-    S.clockSkew = Date.now() - newState.now;
     return;
   }
 
@@ -420,7 +426,24 @@ function acceptState(newState, { silent = false, force = false } = {}) {
     S.targetDraft = null;
   }
 
+  clearTimeout(S.holdRender);
   S.state = newState;
+  if(newState.state!==prev?.state||(S.panel?.kind==='kick'&&!getPlayer(S.panel.id)))S.panel=null;
+  if(S.local){
+    S.creds.playerId=newState.currentPlayerId;
+    clearTimeout(S.passTimer);
+    if(newState.phase==='bust')S.passTimer=setTimeout(()=>{
+      if(S.local&&S.state===newState)acceptState(localAction(newState,{type:'pass'}));
+    },1500);
+  }
+  if(!S.local&&prev?.phase==='select'&&newState.phase==='await_roll'
+     &&prev.currentPlayerId===newState.currentPlayerId&&newState.currentPlayerId!==S.creds.playerId){
+    S.holdRender=setTimeout(render,115);
+    return;
+  }
+  // 保留和投掷是两条请求。同一回合直接衔接，不插入等待投掷的空盘。
+  if (S.chaining && S.chaining === S.creds?.token && newState.phase === 'await_roll'
+      && newState.currentPlayerId === S.creds.playerId) return;
   render();
 }
 
@@ -439,10 +462,13 @@ function closeStream() {
       /* ignore */
     }
   }
-  S.pendingState = null;
+  S.waiting=[];
+  clearTimeout(S.holdRender);
+  clearTimeout(S.passTimer);
 }
 
 function scheduleReconnect() {
+  if(S.direct)return;
   if (S.reconnectTimer || !S.creds) return;
   const target = { ...S.creds };
   const delay = Math.min(4000, 800 + S.reconnectAttempt * 500);
@@ -469,6 +495,47 @@ function scheduleReconnect() {
   }, delay);
 }
 
+// Server-sent events over a POST stream. The permanent seat token stays in
+// the request body, never in a URL, history, a copied invitation or a proxy log.
+function openRoomStream(roomCode,token){
+  const sub=new EventTarget(),abort=new AbortController();
+  let cancelled=false,watchdog;
+  sub.close=()=>{cancelled=true;clearTimeout(watchdog);abort.abort();};
+  const arm=ms=>{clearTimeout(watchdog);watchdog=setTimeout(()=>abort.abort(),ms);};
+  async function read(){
+    arm(16000);
+    try{
+      const res=await fetch('/api/stream',{method:'POST',signal:abort.signal,cache:'no-store',
+        headers:{'Content-Type':'application/json','Accept':'text/event-stream'},
+        body:JSON.stringify({roomCode,token})});
+      if(!res.ok||!res.body||!res.headers.get('content-type')?.includes('text/event-stream'))throw Error('stream');
+      if(cancelled)return;
+      const reader=res.body.getReader(),decoder=new TextDecoder();
+      sub.onopen?.();arm(48000);
+      let text='';
+      while(!cancelled){
+        const {value,done}=await reader.read();
+        if(done)break;
+        arm(48000);
+        text=(text+decoder.decode(value,{stream:true})).replace(/\r\n/g,'\n');
+        if(text.length>262144)throw Error('frame too large');
+        let end;
+        while((end=text.indexOf('\n\n'))>=0){
+          const frame=text.slice(0,end);text=text.slice(end+2);
+          const kind=/^event:\s*(state|left|kicked)$/m.exec(frame)?.[1];
+          const data=/^data: ?(.+)$/m.exec(frame)?.[1];
+          if(kind&&data&&!cancelled)sub.dispatchEvent(new MessageEvent(kind,{data}));
+        }
+      }
+    }catch{}finally{
+      clearTimeout(watchdog);
+      if(!cancelled)sub.onerror?.();
+    }
+  }
+  queueMicrotask(read);
+  return sub;
+}
+
 function connectStream() {
   if (!S.creds) return;
   if (S.es) {
@@ -483,7 +550,7 @@ function connectStream() {
   const gen = (S.streamGen += 1);
   const room = S.creds.roomCode;
   const token = S.creds.token;
-  const es = new EventSource(`/api/stream?room=${encodeURIComponent(room)}&token=${encodeURIComponent(token)}`);
+  const es = openRoomStream(room,token);
   S.es = es;
   const isCurrent = () => gen === S.streamGen && S.es === es;
 
@@ -503,17 +570,8 @@ function connectStream() {
       return;
     }
     S.streamStatus = 'online';
-    if (S.rolling) {
-      if (!S.state || next.version > S.state.version) S.pendingState = next;
-      return;
-    }
-    if (shouldAnimateIncomingRoll(next)) {
-      updateConnectionUI();
-      startObservedRoll(next, rollFacesOf(next));
-      return;
-    }
-    acceptState(next);
-    updateConnectionUI();
+    next.receivedAt=Date.now();
+    received(next);
   });
 
   es.addEventListener('kicked', (event) => {
@@ -555,18 +613,20 @@ function connectStream() {
 function updateConnectionUI() {
   const el = document.querySelector('[data-conn]');
   if (!el) return;
-  const labels = { online: '已连接', connecting: '连接中', reconnecting: '重连中' };
+  const labels = { online:S.direct?'直连':'已连接', connecting: '连接中', reconnecting: '重连中' };
   el.className = `conn-badge ${S.streamStatus}`;
   el.textContent = labels[S.streamStatus] || '连接中';
 }
 
 function handleEvicted(message) {
+  if(S.direct)return leaveDirect(message,true);
   const oldRoom = S.creds?.roomCode || '';
   const oldName = S.creds?.name || S.welcome.name || '';
   closeStream();
   stopRolling();
   S.rolling = false;
   S.busy = false;
+  S.panel=null;
   if (oldRoom) clearSavedRoom(oldRoom);
   S.creds = null;
   S.state = null;
@@ -591,7 +651,10 @@ function resetRoomTransient() {
   stopRolling();
   S.rolling = false;
   S.busy = false;
-  S.pendingState = null;
+  S.panel=null;
+  S.waiting=[];
+  clearTimeout(S.holdRender);
+  clearTimeout(S.passTimer);
   S.selected = new Set();
   S.selectionKey = '';
   S.maxLogId = 0;
@@ -604,6 +667,7 @@ function resetRoomTransient() {
 }
 
 function enterRoom(creds, state) {
+  S.local=false;
   closeStream();
   resetRoomTransient();
   S.creds = creds;
@@ -651,8 +715,11 @@ async function resumeWithCreds(rawCreds) {
 }
 
 async function leaveRoom() {
-  if (S.busy || !S.creds) return;
-  if (!window.confirm('确定要离开房间吗？')) return;
+  if(S.direct)return leaveDirect();
+  if (!S.creds)return;
+  if(S.local){returnHome();return;}
+  if(S.busy&&!S.rolling){toast('请等待本次操作完成');return;}
+  if(S.rolling){stopRolling();S.rolling=false;S.waiting=[];}
   const creds = { ...S.creds };
   S.busy = true;
   closeStream();
@@ -671,7 +738,8 @@ async function leaveRoom() {
   S.rulesOpen = false;
   S.targetDraft = null;
   S.resume = null;
-  S.welcome = { tab: 'create', name: creds.name || '', joinCode: '', target: 10000, error: '' };
+  S.panel=null;
+  S.welcome = { tab: 'create', mode:'online', name2:'', name: creds.name || '', joinCode: '', target: 10000, error: '' };
   setUrlRoom(null);
   renderWelcome();
   renderModal();
@@ -679,18 +747,15 @@ async function leaveRoom() {
 }
 
 async function handleCreate() {
-  if (S.busy) return;
+  if(S.busy)return;
+  if(S.welcome.screen==='local')return startPassPlay();
   syncWelcomeFromDom();
   const name = S.welcome.name.trim();
-  if (!name) {
-    S.welcome.error = '先给自己起个昵称吧';
-    renderWelcome();
-    return;
-  }
   S.busy = true;
   S.welcome.error = '';
   try {
-    const data = await post('/api/create', { name, targetScore: Number(S.welcome.target) });
+    waitingEntry();
+    const data = await post('/api/create', { name, autoName: !name, targetScore: Number(S.welcome.target) });
     S.busy = false;
     const me = data.state?.players?.find((p) => p.id === data.playerId);
     enterRoom({ roomCode: data.roomCode, token: data.token, playerId: data.playerId, name: me?.name || name }, data.state);
@@ -705,21 +770,18 @@ async function handleJoin() {
   if (S.busy) return;
   syncWelcomeFromDom();
   const name = S.welcome.name.trim();
-  const code = S.welcome.joinCode.trim().toUpperCase();
-  if (!name) {
-    S.welcome.error = '先给自己起个昵称吧';
+  const code = S.welcome.joinCode;
+  if (!/^\d{4}$/.test(code)) {
+    S.welcome.error = '请输入四位数字房间码';
     renderWelcome();
-    return;
-  }
-  if (!/^[A-Z0-9]{4}$/.test(code)) {
-    S.welcome.error = '请输入 4 位房间码';
-    renderWelcome();
+    document.getElementById('welcomeCode')?.focus();
     return;
   }
   S.busy = true;
   S.welcome.error = '';
   try {
-    const data = await post('/api/join', { roomCode: code, name });
+    waitingEntry();
+    const data = await post('/api/join', { roomCode: code, name, autoName: !name });
     S.busy = false;
     const me = data.state?.players?.find((p) => p.id === data.playerId);
     enterRoom({ roomCode: data.roomCode || code, token: data.token, playerId: data.playerId, name: me?.name || name }, data.state);
@@ -727,21 +789,24 @@ async function handleJoin() {
     S.busy = false;
     S.welcome.error = err.message;
     renderWelcome();
+    const input=document.getElementById(err.code==='NAME_TAKEN'?'welcomeName':'welcomeCode');
+    input?.focus();input?.select();
   }
 }
 
 function syncWelcomeFromDom() {
   const nameEl = document.getElementById('welcomeName');
   if (nameEl) S.welcome.name = nameEl.value;
+  const p2=document.getElementById('welcomeName2');
+  if(p2)S.welcome.name2=p2.value;
+  const addr=document.getElementById('serverUrl');
+  if(addr)S.welcome.server=addr.value;
   const codeEl = document.getElementById('welcomeCode');
   if (codeEl) S.welcome.joinCode = normalizeCodeInput(codeEl.value);
 }
 
 function normalizeCodeInput(value) {
-  return String(value || '')
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '')
-    .slice(0, 4);
+  return String(value || '').replace(/[０-９]/g,c=>String(c.charCodeAt(0)-65296)).replace(/\D/g,'').slice(0,4);
 }
 
 /* ---------------------------------------------------------------- 对局操作 */
@@ -794,519 +859,180 @@ async function resyncFromServer() {
 
 /* ---------------------------------------------------------------- 骰盘与 3D 骰子 */
 
-function pipsMarkup(face) {
-  return (FACE_PIPS[face] || FACE_PIPS[1])
-    .map(([col, row]) => `<span class="pip" style="--col:${col};--row:${row}"></span>`)
-    .join('');
-}
-
-function cubeFacesMarkup() {
-  return DIE_FACES.map(
-    ([side, face]) =>
-      `<span class="die-face face-${side}" data-face="${face}">${pipsMarkup(face)}</span>`
-  ).join('');
-}
-
-function faceTransform(face, tilt = 0) {
-  const [rx, ry] = FACE_ROTATION[face] || FACE_ROTATION[1];
-  return `rotateX(${rx}deg) rotateY(${ry}deg) rotateZ(${tilt}deg)`;
-}
-
-function orderedRoll(roll = []) {
-  return roll
-    .map((face, index) => ({ face: Number(face), index }))
-    .sort((a, b) => a.face - b.face || a.index - b.index);
-}
-
-const DIE_TONE_COUNT = 6;
-
-/** 每局每次掷骰给每颗骰子分配稳定但随机的色系，选骰重绘时颜色不会跳变。 */
-function dieToneOf(rollSeq, index) {
-  const seq = (Number(rollSeq) || 0) + 1;
-  const raw = Math.sin(seq * 12.9898 + (index + 1) * 78.233) * 43758.5453;
-  return Math.floor((raw - Math.floor(raw)) * DIE_TONE_COUNT);
-}
-
 function rollFacesOf(state) {
-  if (!state) return [];
-  if (state.phase === 'select' && Array.isArray(state.currentRoll)) return state.currentRoll.map(Number);
-  if (state.phase === 'bust' && state.bust && Array.isArray(state.bust.roll)) return state.bust.roll.map(Number);
+  if(state?.phase==='select')return state.currentRoll.map(Number);
+  if(state?.phase==='bust')return (state.bust?.roll||[]).map(Number);
   return [];
 }
 
-function rollInitialPose(index) {
-  return {
-    rx: ((index * 97 + 43) % 360) - 180,
-    ry: ((index * 67 + 119) % 360) - 180,
-    rz: ((index * 53 + 17) % 121) - 60,
-  };
-}
-
-function renderCube(face, { tilt = 0, faceUp = true } = {}) {
-  return `<span class="die-cube" style="transform:${faceTransform(faceUp ? face : 1, tilt)}" aria-hidden="true">${cubeFacesMarkup()}</span>`;
-}
-
-function renderStaticTray(roll, { interactive = false, bust = false, label = '骰盘', rollSeq = 0 } = {}) {
-  const dice = orderedRoll(roll)
-    .map(({ face, index }, slot) => {
-      const tone = `tone-${dieToneOf(rollSeq, index)}`;
-      if (interactive) {
-        const selected = S.selected.has(index);
-        return `<button type="button" class="tray-die ${tone} is-interactive${selected ? ' selected' : ''}" data-action="toggle-die" data-index="${index}" data-face="${face}" data-slot="${slot}" aria-label="${face} 点骰子，${selected ? '已选中，点击取消' : '点击选中'}" aria-pressed="${selected}">
-          <span class="tray-die-shadow" aria-hidden="true"></span>
-          <span class="die-cube" style="transform:${faceTransform(face)}" aria-hidden="true">${cubeFacesMarkup()}</span>
-          <span class="tray-check" aria-hidden="true">✓</span>
-        </button>`;
-      }
-      return `<div class="tray-die ${tone} is-static" data-slot="${slot}" data-face="${face}" aria-hidden="true">
-        <span class="tray-die-shadow" aria-hidden="true"></span>
-        <span class="die-cube" style="transform:${faceTransform(face)}" aria-hidden="true">${cubeFacesMarkup()}</span>
-      </div>`;
-    })
-    .join('');
-  return `<div class="dice-tray${bust ? ' is-bust' : ''}" role="group" aria-label="${esc(label)}">
-    <span class="tray-mark" aria-hidden="true">FARKLE</span>
-    ${dice}
-  </div>`;
-}
-
-function renderGhostTray(count) {
-  const ghosts = Array.from(
-    { length: Math.max(0, count) },
-    (_, slot) =>
-      `<div class="tray-die is-ghost" data-slot="${slot}" aria-hidden="true"><span class="tray-slot"></span></div>`
-  ).join('');
-  return `<div class="dice-tray is-ghost-tray" role="group" aria-label="骰盘，等待投掷">
-    <span class="tray-mark" aria-hidden="true">FARKLE</span>
-    ${ghosts}
-  </div>`;
-}
-
-function renderRollingTray(count, rollId, rollSeq = 0) {
-  const dice = Array.from({ length: Math.max(1, count) }, (_, index) => {
-    const pose = rollInitialPose(index);
-    const transform = `rotateX(${pose.rx}deg) rotateY(${pose.ry}deg) rotateZ(${pose.rz}deg)`;
-    return `<div class="tray-die tone-${dieToneOf(rollSeq, index)} is-rolling" data-roll-index="${index}" aria-hidden="true">
-      <span class="tray-die-shadow" aria-hidden="true"></span>
-      <span class="die-cube" data-rx="${pose.rx}" data-ry="${pose.ry}" data-rz="${pose.rz}" style="transform:${transform}">${cubeFacesMarkup()}</span>
-    </div>`;
+// 按点数排列可聚焦按钮，原始下标仍与服务端的投掷数组一致。
+function trayMarkup(faces, count, interactive, label, classes=''){
+  const targets=arrange(faces).map(({face,index},slot)=>{
+    const selected=S.selected.has(index);
+    const attrs=`data-index="${index}" data-slot="${slot}" data-face="${face}"`;
+    if(!interactive)return `<div class="tray-die is-static" ${attrs} role="img" aria-label="${face} 点"></div>`;
+    return `<button type="button" class="tray-die is-interactive ${selected?'selected':''}" ${attrs} data-action="toggle-die" aria-pressed="${selected}" aria-label="${face} 点骰子，${selected?'已选中，点击取消':'点击选中'}"><span class="tray-check">${icon('check')}</span></button>`;
   }).join('');
-  return `<div class="dice-tray is-rolling" data-roll-id="${rollId}" role="group" aria-label="正在掷骰子">
-    <span class="tray-mark" aria-hidden="true">FARKLE</span>
-    ${dice}
-  </div>`;
+  return `<div class="dice-tray ${classes} ${count===1?'last-die':''}" data-count="${count}" role="group" aria-label="${esc(label)}"><canvas aria-hidden="true"></canvas><canvas aria-hidden="true"></canvas>${targets}</div>`;
 }
 
-function finalRowPositions(count, trayWidth, dieSize) {
-  if (!count) return [];
-  let gap = count > 1 ? Math.max(2, Math.min(12, trayWidth * 0.012)) : 0;
-  const maxSpan = Math.max(dieSize, trayWidth - dieSize * 0.44);
-  const needed = count * dieSize + (count - 1) * gap;
-  if (needed > maxSpan && count > 1) {
-    gap = Math.max(0, (maxSpan - count * dieSize) / (count - 1));
+function prefersReducedMotion(){
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}
+
+let trayLayoutFrame=0;
+function revealActivePlayer(){
+  const row=appEl.querySelector('.players-stack.many');
+  if(!row||row.scrollWidth<=row.clientWidth)return;
+  const card=row.querySelector('.player-card.current,.player-card.winner');
+  if(!card)return;
+  const outer=row.getBoundingClientRect(),inner=card.getBoundingClientRect();
+  if(inner.right>outer.right+.5)row.scrollLeft+=Math.ceil(inner.right-outer.right);
+  else if(inner.left<outer.left-.5)row.scrollLeft-=Math.ceil(outer.left-inner.left);
+}
+function scheduleTrayLayout(){
+  if(trayLayoutFrame)return;
+  trayLayoutFrame=requestAnimationFrame(()=>{trayLayoutFrame=0;mountDiceTrays();revealActivePlayer();});
+}
+let watchedTray;
+const resizeTray=window.ResizeObserver?new ResizeObserver(scheduleTrayLayout):null;
+function mountDiceTrays(){
+  const tray=appEl.querySelector('.dice-tray');
+  if(tray!==watchedTray){
+    resizeTray?.disconnect();
+    if(tray)resizeTray?.observe(tray);
+    watchedTray=tray;
   }
-  const span = count * dieSize + (count - 1) * gap;
-  const startCenter = -span / 2 + dieSize / 2;
-  return Array.from({ length: count }, (_, slot) => ({
-    x: startCenter + slot * (dieSize + gap),
-    y: 0,
-  }));
+  if(!tray)return;
+  const roll=S.rolling && S.rollAnim;
+  if(roll&&!roll.faces)return; // Keep previous image until the authoritative throw arrives.
+  const faces=roll?roll.faces:practice?practice.faces:rollFacesOf(S.state);
+  const key=roll?.rollSeed||practice?.rollSeed||S.state?.rollSeed||((S.local?S.creds.token:S.creds?.roomCode)+'-'+(roll?.rollSeq||S.state?.rollSeq||0));
+  const t=roll?roll.elapsed:5000;
+  const keep=practice?.keep&&faces.length>1;
+  return drawTable(tray,faces,key,keep?Math.min(t,MULTI.land):t,S.selected,faces.length?'game':'empty');
 }
 
-function layoutStaticTray(tray) {
-  if (!tray || tray.classList.contains('is-rolling')) return;
-  const dice = [...tray.querySelectorAll('.tray-die[data-slot]')];
-  if (!dice.length) return;
-  const rect = tray.getBoundingClientRect();
-  const width = tray.clientWidth || rect.width;
-  const dieSize = parseFloat(getComputedStyle(dice[0]).width) || dice[0].offsetWidth;
-  if (!width || !dieSize) return;
-  const positions = finalRowPositions(dice.length, width, dieSize);
-  dice.forEach((el) => {
-    const slot = Number(el.dataset.slot);
-    const pos = positions[slot] || { x: 0, y: 0 };
-    el.style.setProperty('--x', `${pos.x.toFixed(2)}px`);
-    el.style.setProperty('--y', `${pos.y.toFixed(2)}px`);
+async function completeRollAnimation(roll,faces,draw=mountDiceTrays,alive=()=>S.rollAnim===roll) {
+  roll.receivedAt=performance.now();
+  if(!document.hidden&&!prefersReducedMotion())await prepareThrow(faces.length,roll.rollSeed);
+  if(!alive())return false;
+  roll.faces=faces;
+  roll.count=faces.length;
+  roll.elapsed=0;
+  const total=roll.keep?MULTI.gather:rollTime(faces.length);
+  const reduced=prefersReducedMotion();
+  let lastSoundTime=-1;
+  return new Promise(resolve=>{
+    const finish=ok=>{
+      if(!roll.finish)return;
+      clearTimeout(roll.timer);
+      cancelAnimationFrame(roll.frame);
+      roll.finish=null;
+      resolve(ok);
+    };
+    roll.finish=finish;
+    if(document.hidden||reduced) {
+      if(reduced&&!document.hidden)diceFoley('settle',roll.count);
+      return finish(true);
+    }
+    const paint=now=>{
+      if(!alive())return finish(false);
+      if(document.hidden)return finish(true);
+      const t=roll.elapsed=Math.min(total,Math.max(0,now-roll.startedAt));
+      const cues=draw()||[];
+      // The solver, renderer and sound all consume the same contact times.
+      // On a slow display play just the strongest recent contact of this frame.
+      let sound=null;
+      for(const e of cues){
+        if(e.t>t||(roll.keep&&e.t>=MULTI.gather))break;
+        if(e.t>lastSoundTime&&t-e.t<100&&(!sound||e.power>sound.power))sound=e;
+      }
+      lastSoundTime=t;
+      if(sound)diceFoley(sound.kind,roll.count,sound.power);
+      if(t>=total)return finish(true);
+      roll.frame=requestAnimationFrame(paint);
+    };
+    roll.startedAt=performance.now();
+    roll.timer=setTimeout(()=>finish(true),total+280);
+    paint(roll.startedAt);
+    // Do not skip impact frames when a low-powered device is preparing the model.
+    roll.startedAt=performance.now();
   });
-  tray.dataset.dieSize = dieSize.toFixed(2);
 }
 
-function prefersReducedMotion() {
-  return (
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  );
+function stopRolling(){
+  S.rollAnim?.finish?.(false);
+  S.rollAnim=null;
 }
-
-function scatterDicePlan(count, tray, dieSize) {
-  const width = tray.clientWidth || tray.getBoundingClientRect().width;
-  const height = tray.clientHeight || tray.getBoundingClientRect().height;
-  const style = getComputedStyle(tray);
-  const radius = Math.max(
-    0,
-    (parseFloat(style.borderTopLeftRadius) || Math.min(width, height) * 0.12) -
-      (parseFloat(style.borderLeftWidth) || 0)
-  );
-  const halfBox = dieSize / 2 + 4;
-  const maxX = Math.max(0, width / 2 - halfBox);
-  const maxY = Math.max(0, height / 2 - halfBox);
-  const fits = (x, y) => {
-    const ax = Math.abs(x);
-    const ay = Math.abs(y);
-    if (ax > width / 2 - halfBox || ay > height / 2 - halfBox) return false;
-    const inCornerX = ax > width / 2 - radius;
-    const inCornerY = ay > height / 2 - radius;
-    if (!inCornerX || !inCornerY) return true;
-    const dx = ax + halfBox - (width / 2 - radius);
-    const dy = ay + halfBox - (height / 2 - radius);
-    return dx * dx + dy * dy <= radius * radius;
-  };
-  const plan = [];
-  for (let i = 0; i < count; i += 1) {
-    let best = null;
-    let bestMin = -1;
-    for (let t = 0; t < 36; t += 1) {
-      const x = (Math.random() * 2 - 1) * maxX;
-      const y = (Math.random() * 2 - 1) * maxY;
-      if (!fits(x, y)) continue;
-      let minDist = plan.length ? Infinity : dieSize * 4;
-      for (const other of plan) {
-        minDist = Math.min(minDist, Math.hypot(x - other.x, y - other.y));
-      }
-      if (minDist > bestMin) {
-        bestMin = minDist;
-        best = { x, y };
-      }
-      if (minDist > dieSize * 1.4) break;
-    }
-    if (!best) {
-      for (let t = 0; t < 200; t += 1) {
-        const x = (Math.random() * 2 - 1) * maxX;
-        const y = (Math.random() * 2 - 1) * maxY;
-        if (fits(x, y)) {
-          best = { x, y };
-          break;
-        }
-      }
-    }
-    if (!best) best = { x: 0, y: 0 };
-    plan.push({ x: best.x, y: best.y, tilt: (Math.random() * 2 - 1) * 7 });
-  }
-  return plan;
-}
-
-function launchKeyframes(start, land, dieSize, phase) {
-  const frames = [];
-  const steps = 14;
-  for (let k = 0; k <= steps; k += 1) {
-    const t = k / steps;
-    const ease = 1 - Math.pow(1 - t, 3);
-    const x = start.x + (land.x - start.x) * ease + Math.sin(t * Math.PI * 2 + phase) * dieSize * 0.15 * (1 - t);
-    const hop = -Math.abs(Math.sin(t * Math.PI * 2.5 + phase * 0.7)) * dieSize * 0.34 * (1 - t) * (1 - t * 0.25);
-    const y = start.y + (land.y - start.y) * ease + hop;
-    const pop = 0.86 + 0.14 * ease + Math.sin(Math.PI * Math.max(0, Math.min(1, (t - 0.58) / 0.42))) * 0.02;
-    frames.push({
-      transform: `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${pop.toFixed(3)})`,
-      offset: t,
-    });
-  }
-  return frames;
-}
-
-function startCubeSpin(cube, index) {
-  const rx = Number(cube.dataset.rx) || 0;
-  const ry = Number(cube.dataset.ry) || 0;
-  const rz = Number(cube.dataset.rz) || 0;
-  const dirX = (index % 2 === 0 ? 1 : -1) * (1 + Math.floor(Math.random() * 2));
-  const dirY = (Math.random() < 0.5 ? 1 : -1) * (1 + Math.floor(Math.random() * 2));
-  const dirZ = Math.random() < 0.5 ? 1 : -1;
-  return cube.animate(
-    [
-      { transform: `rotateX(${rx}deg) rotateY(${ry}deg) rotateZ(${rz}deg)` },
-      {
-        transform: `rotateX(${rx + 360 * dirX}deg) rotateY(${ry + 360 * dirY}deg) rotateZ(${rz + 180 * dirZ}deg)`,
-      },
-    ],
-    { duration: 360 + Math.random() * 140, iterations: Infinity, easing: 'linear' }
-  );
-}
-
-function mountRollingTray(tray) {
-  const roll = S.rollAnim;
-  if (!roll || !tray || tray.dataset.rollMounted === String(roll.id)) return;
-  const dice = [...tray.querySelectorAll('.tray-die.is-rolling')];
-  if (!dice.length) return;
-  const rect = tray.getBoundingClientRect();
-  const width = tray.clientWidth || rect.width;
-  const height = tray.clientHeight || rect.height;
-  const dieSize = parseFloat(getComputedStyle(dice[0]).width) || dice[0].offsetWidth;
-  if (!width || !height || !dieSize) return;
-  tray.dataset.rollMounted = String(roll.id);
-  const trayRect = { width, height };
-  if (prefersReducedMotion()) {
-    const positions = finalRowPositions(dice.length, trayRect.width, dieSize);
-    dice.forEach((el, index) => {
-      const pos = positions[index] || { x: 0, y: 0 };
-      el.style.transform = `translate3d(${pos.x.toFixed(2)}px, ${pos.y.toFixed(2)}px, 0)`;
-    });
-    roll.visual = { reduced: true, tray, trayRect, dieSize, visuals: [] };
+function received(next){
+  if(!next||!S.creds)return;
+  if(S.rolling){
+    const pending=S.waiting;
+    if(next.version>(pending.at(-1)?.version??S.state?.version??-1))pending.push(next);
     return;
   }
-  const plan = scatterDicePlan(dice.length, tray, dieSize);
-  const startY = trayRect.height / 2 - dieSize * 0.8;
-  const mountedAt = performance.now();
-  const visuals = dice.map((el, index) => {
-    const land = plan[index] || { x: 0, y: 0, tilt: 0 };
-    const start = {
-      x: (Math.random() * 2 - 1) * Math.min(trayRect.width * 0.16, dieSize * 1.6),
-      y: startY + (Math.random() * 2 - 1) * dieSize * 0.12,
-    };
-    const cube = el.querySelector('.die-cube');
-    const wrapperAnim = el.animate(launchKeyframes(start, land, dieSize, Math.random() * Math.PI * 2), {
-      duration: ROLL_TIMING.launch,
-      easing: 'linear',
-      fill: 'both',
-    });
-    const spin = startCubeSpin(cube, index);
-    return { el, cube, land, wrapperAnim, spin };
-  });
-  roll.visual = { tray, trayRect, dieSize, mountedAt, visuals };
+  if(shouldAnimateIncomingRoll(next))startObservedRoll(next,rollFacesOf(next));
+  else acceptState(next);
+  updateConnectionUI();
 }
 
-function matrixForTransform(el, transform) {
-  const previous = el.style.transform;
-  el.style.transform = transform;
-  const matrix = getComputedStyle(el).transform;
-  el.style.transform = previous;
-  return matrix;
-}
-
-async function completeRollAnimation(roll, finalFaces) {
-  const visual = roll.visual;
-  if (!visual) {
-    await sleep(ROLL_TIMING.launch);
-    return true;
+// Never throw away a second player's roll when their phone finished the first animation sooner.
+function finishRoll(roll,state){
+  const waiting=S.waiting;
+  S.waiting=[];
+  stopRolling();
+  S.rolling=false;
+  S.busy=false;
+  const now=Date.now();
+  if(state)acceptState({...state,now:state.now+Math.max(0,Math.round(performance.now()-(roll.receivedAt??roll.startedAt)))});
+  for(const next of waiting)if(next.version>(S.state?.version??-1)){
+    received({...next,now:next.now+Math.max(0,now-(next.receivedAt||now))});
   }
-  if (visual.reduced) return true;
-  const launchRemaining = Math.max(0, ROLL_TIMING.launch - (performance.now() - visual.mountedAt));
-  if (launchRemaining > 0) await sleep(launchRemaining);
-  if (S.rollAnim !== roll || !document.contains(visual.tray)) return false;
-
-  // 骰子落地后，把旋转中的立方体减速停到对应点数朝向，并带一点回弹。
-  const settled = visual.visuals.map((item, index) => {
-    const startMatrix = getComputedStyle(item.cube).transform;
-    item.spin.cancel();
-    const face = finalFaces[index] ?? 1;
-    const tilt = item.land.tilt || 0;
-    const finalTiltTransform = faceTransform(face, tilt);
-    const finalMatrix = matrixForTransform(item.cube, finalTiltTransform);
-    const overshoot = `${finalTiltTransform} rotateX(${((Math.random() * 2 - 1) * 16).toFixed(2)}deg) rotateY(${((Math.random() * 2 - 1) * 18).toFixed(2)}deg)`;
-    const overshootMatrix = matrixForTransform(item.cube, overshoot);
-    item.cube.style.transform = startMatrix;
-    item.settleAnim = item.cube.animate(
-      [
-        { transform: startMatrix, offset: 0, easing: 'cubic-bezier(0.25, 0.6, 0.3, 1)' },
-        { transform: overshootMatrix, offset: 0.7, easing: 'cubic-bezier(0.3, 0.6, 0.35, 1)' },
-        { transform: finalMatrix, offset: 1 },
-      ],
-      { duration: ROLL_TIMING.settle, fill: 'both' }
-    );
-    return item.settleAnim.finished.catch(() => {});
-  });
-  await Promise.all(settled);
-  if (S.rollAnim !== roll) return false;
-
-  visual.visuals.forEach((item, index) => {
-    item.cube.style.transform = faceTransform(finalFaces[index] ?? 1, item.land.tilt || 0);
-    try {
-      item.settleAnim.cancel();
-    } catch {
-      /* ignore */
-    }
-  });
-  await sleep(ROLL_TIMING.scatterHold);
-  if (S.rollAnim !== roll) return false;
-
-  // 停稳展示片刻后，让每颗骰子飞回骰盘中央，并按点数从小到大排好、摆正。
-  const positions = finalRowPositions(visual.visuals.length, visual.trayRect.width, visual.dieSize);
-  const slotByIndex = new Map(orderedRoll(finalFaces).map((die, slot) => [die.index, slot]));
-  const tasks = visual.visuals.map((item, index) => {
-    const slot = slotByIndex.has(index) ? slotByIndex.get(index) : index;
-    const dest = positions[slot] || { x: 0, y: 0 };
-    const { x: fromX, y: fromY } = item.land;
-    item.el.style.transform = `translate3d(${fromX.toFixed(2)}px, ${fromY.toFixed(2)}px, 0)`;
-    try {
-      item.wrapperAnim.cancel();
-    } catch {
-      /* ignore */
-    }
-    const delay = slot * ROLL_TIMING.stagger;
-    const midX = fromX + (dest.x - fromX) * 0.55;
-    const midY = fromY + (dest.y - fromY) * 0.55 - visual.dieSize * 0.22;
-    const face = finalFaces[index] ?? 1;
-    const tilt = item.land.tilt || 0;
-    item.gatherAnim = item.el.animate(
-      [
-        { transform: `translate3d(${fromX.toFixed(2)}px, ${fromY.toFixed(2)}px, 0)`, offset: 0 },
-        { transform: `translate3d(${midX.toFixed(2)}px, ${midY.toFixed(2)}px, 0)`, offset: 0.55 },
-        { transform: `translate3d(${dest.x.toFixed(2)}px, ${dest.y.toFixed(2)}px, 0)`, offset: 1 },
-      ],
-      { duration: ROLL_TIMING.gather, delay, easing: 'cubic-bezier(0.22, 0.75, 0.24, 1)', fill: 'both' }
-    );
-    item.straightenAnim = item.cube.animate(
-      [
-        { transform: faceTransform(face, tilt) },
-        { transform: faceTransform(face, 0) },
-      ],
-      { duration: ROLL_TIMING.gather, delay, easing: 'cubic-bezier(0.25, 0.7, 0.3, 1)', fill: 'both' }
-    );
-    return item.gatherAnim.finished.catch(() => {});
-  });
-  await Promise.all(tasks);
-  return S.rollAnim === roll;
 }
 
-function mountDiceTrays() {
-  document.querySelectorAll('.dice-tray').forEach((tray) => {
-    if (tray.classList.contains('is-rolling')) mountRollingTray(tray);
-    else layoutStaticTray(tray);
-  });
-}
-
-let trayLayoutFrame = 0;
-
-function scheduleTrayLayout() {
-  if (typeof window.requestAnimationFrame !== 'function') return;
-  if (trayLayoutFrame) window.cancelAnimationFrame(trayLayoutFrame);
-  trayLayoutFrame = window.requestAnimationFrame(() => {
-    trayLayoutFrame = 0;
-    mountDiceTrays();
-  });
-}
-
-function stopRolling() {
-  const roll = S.rollAnim;
-  if (roll?.visual?.visuals) {
-    for (const item of roll.visual.visuals) {
-      for (const key of ['wrapperAnim', 'spin', 'settleAnim', 'gatherAnim', 'straightenAnim']) {
-        try {
-          item[key]?.cancel();
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  }
-  S.rollAnim = null;
-}
-
-/** 动画期间 SSE 可能已送来更新的一版状态；动画结束后优先采用最新版本，避免停在旧局面。 */
-function takeLatestState(fallback) {
-  const pending = S.pendingState;
-  S.pendingState = null;
-  if (pending && (!fallback || pending.version > fallback.version)) return pending;
-  return fallback;
-}
-
-async function doRoll() {
-  if (S.busy || S.rolling || !S.creds || !S.state) return;
-  const st = S.state;
-  if (st.state !== 'playing' || st.phase !== 'await_roll' || st.currentPlayerId !== S.creds.playerId) return;
-  const count = Math.max(1, Math.min(6, st.diceRemaining || 6));
-  const token = S.creds.token;
-  const roomCode = S.creds.roomCode;
-  const roll = {
-    id: (S.rollAnimSeq = (S.rollAnimSeq || 0) + 1),
-    count,
-    rollSeq: (Number(st.rollSeq) || 0) + 1,
-    observer: false,
-    startedAt: performance.now(),
-  };
-  S.busy = true;
-  S.rolling = true;
-  S.selected = new Set();
-  S.rollAnim = roll;
+async function doRoll(){
+  if(S.busy||S.rolling||!S.creds||!S.state)return;
+  const st=S.state;
+  if(st.state!=='playing'||st.phase!=='await_roll'||st.currentPlayerId!==S.creds.playerId)return;
+  const {token,roomCode}=S.creds;
+  const roll={count:st.diceRemaining,rollSeq:st.rollSeq+1,observer:false};
+  S.busy=S.rolling=true;
+  S.rollAnim=roll;
+  S.selected.clear();
   render();
-  const stillAlive = () => S.rollAnim === roll && S.creds && S.creds.token === token && S.creds.roomCode === roomCode;
-  try {
-    const data = await post('/api/action', { roomCode, token, type: 'roll' });
-    if (!stillAlive()) return;
-    const faces = rollFacesOf(data.state);
-    if (!faces.length) throw new Error('服务器没有返回骰子点数');
-    const completed = await completeRollAnimation(roll, faces);
-    if (!stillAlive() || completed === false) return;
-    stopRolling();
-    S.rolling = false;
-    S.busy = false;
-    acceptState(takeLatestState(data.state));
-  } catch (err) {
-    if (!stillAlive()) return;
-    stopRolling();
-    S.rolling = false;
-    S.busy = false;
-    S.pendingState = null;
+  const alive=()=>S.rollAnim===roll && S.creds?.token===token && S.creds.roomCode===roomCode;
+  try{
+    const data=await post('/api/action',{roomCode,token,type:'roll'});
+    if(!alive())return;
+    const faces=rollFacesOf(data.state);
+    if(!faces.length)throw new Error('没有收到骰子点数');
+    roll.rollSeq=data.state.rollSeq;
+    roll.rollSeed=data.state.rollSeed;
+    if(await completeRollAnimation(roll,faces) && alive())finishRoll(roll,data.state);
+  }catch(err){
+    if(!alive())return;
+    finishRoll(roll,null);
     handleActionError(err);
     render();
-  } finally {
-    if (S.rollAnim === roll) {
-      stopRolling();
-      S.rolling = false;
-      S.busy = false;
-    }
   }
 }
 
-function shouldAnimateIncomingRoll(next) {
-  const prev = S.state;
-  if (!prev || !next || !S.creds || S.rolling) return false;
-  if (prev.state !== 'playing' || next.state !== 'playing') return false;
-  if (next.version <= prev.version) return false;
-  if (next.currentPlayerId === S.creds.playerId) return false;
-  if (prev.currentPlayerId !== next.currentPlayerId) return false;
-  if (next.rollSeq === prev.rollSeq) return false;
-  if (next.phase !== 'select' && next.phase !== 'bust') return false;
-  return rollFacesOf(next).length > 0;
+function shouldAnimateIncomingRoll(next){
+  const prev=S.state;
+  return prev?.state==='playing' && next.state==='playing' && next.version>prev.version &&
+    prev.currentPlayerId===next.currentPlayerId && next.rollSeq!==prev.rollSeq && rollFacesOf(next).length;
+}
+async function startObservedRoll(next,faces){
+  const roll={count:faces.length,rollSeq:next.rollSeq,rollSeed:next.rollSeed,observer:true};
+  S.rollAnim=roll;
+  S.rolling=S.busy=true;
+  S.selected.clear();
+  render();
+  try{await completeRollAnimation(roll,faces);}
+  finally{if(S.rollAnim===roll)finishRoll(roll,next);}
 }
 
-function startObservedRoll(next, faces) {
-  if (!S.creds) return;
-  const token = S.creds.token;
-  const roll = {
-    id: (S.rollAnimSeq = (S.rollAnimSeq || 0) + 1),
-    count: faces.length,
-    rollSeq: Number(next.rollSeq) || 0,
-    observer: true,
-    startedAt: performance.now(),
-  };
-  S.rollAnim = roll;
-  S.rolling = true;
-  S.busy = true;
-  S.selected = new Set();
-  render();
-  completeRollAnimation(roll, faces)
-    .then((ok) => {
-      if (S.rollAnim !== roll) return;
-      stopRolling();
-      S.rolling = false;
-      S.busy = false;
-      if (!S.creds || S.creds.token !== token) {
-        render();
-        return;
-      }
-      if (ok === false) {
-        resyncFromServer();
-        return;
-      }
-      acceptState(takeLatestState(next));
-    })
-    .catch(() => {
-      if (S.rollAnim !== roll) return;
-      stopRolling();
-      S.rolling = false;
-      S.busy = false;
-      if (S.creds && S.creds.token === token) acceptState(takeLatestState(next));
-    });
-}
 
 function selectedIndices() {
   const st = S.state;
@@ -1327,6 +1053,7 @@ async function keepAndRoll() {
   }
   const token = S.creds.token;
   S.busy = true;
+  S.chaining = token;
   try {
     const data = await post('/api/action', {
       roomCode: S.creds.roomCode,
@@ -1344,7 +1071,9 @@ async function keepAndRoll() {
   } catch (err) {
     S.busy = false;
     handleActionError(err);
+    render();
   } finally {
+    S.chaining = null;
     S.busy = false;
   }
 }
@@ -1373,18 +1102,9 @@ function toggleDie(index) {
   updateSelectionUI();
 }
 
-function autoPickScoringDice() {
-  if (S.busy || S.rolling || !S.state || !S.creds) return;
-  const st = S.state;
-  if (st.state !== 'playing' || st.phase !== 'select' || st.currentPlayerId !== S.creds.playerId) return;
-  const best = bestSelection(st.currentRoll);
-  if (!best.indices.length) return;
-  S.selected = new Set(best.indices);
-  updateSelectionUI();
-}
-
 function updateSelectionUI() {
   if (!S.state) return;
+  mountDiceTrays();
   document.querySelectorAll('[data-action="toggle-die"]').forEach((el) => {
     const index = Number(el.dataset.index);
     const selected = S.selected.has(index);
@@ -1395,7 +1115,7 @@ function updateSelectionUI() {
   const myTurn = S.state.currentPlayerId === S.creds?.playerId;
   const controls = document.getElementById('turnControls');
   if (controls) {
-    controls.innerHTML = renderControls(S.state, getPlayer(S.state.currentPlayerId), myTurn);
+    updateView(controls, renderControls(S.state, getPlayer(S.state.currentPlayerId), myTurn));
   }
   const stage = document.querySelector('.board .dice-stage');
   if (stage) {
@@ -1406,10 +1126,9 @@ function updateSelectionUI() {
       S.selected.size === S.state.currentRoll.length &&
       scoreExact(S.state.currentRoll) > 0;
     const existing = stage.querySelector('.combo-banner');
-    if (pickedAll && !existing) stage.insertAdjacentHTML('afterbegin', renderComboBanner());
+    if (pickedAll && !existing) stage.insertAdjacentHTML('beforeend', renderComboBanner());
     else if (!pickedAll && existing) existing.remove();
-    const taskEl = stage.closest('.board')?.querySelector('.dice-task');
-    if (taskEl) taskEl.textContent = pickedAll ? '连击！重投将重掷 6 颗' : '点选要计分的骰子';
+
   }
 }
 
@@ -1432,7 +1151,6 @@ function kickPlayer(playerId) {
   if (S.state.hostId !== S.creds?.playerId) return;
   const target = getPlayer(playerId);
   if (!target) return;
-  if (!window.confirm(`确定把「${target.name}」移出房间吗？`)) return;
   act({ type: 'kick', playerId });
 }
 
@@ -1469,7 +1187,7 @@ function copyText(text, successMessage) {
 }
 
 function inviteUrlFor(roomCode) {
-  const url = new URL(window.location.href);
+  const url = new URL(publicOrigins[originIndex]||window.location.href);
   url.search = '';
   url.hash = '';
   url.searchParams.set('room', roomCode);
@@ -1484,6 +1202,46 @@ function copyInviteLink() {
 
 /* ---------------------------------------------------------------- 渲染：通用 */
 
+// 仅在对局画面内同步节点，保留牌桌、滚动位置、按钮焦点和计时条。
+function updateView(root, html) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  function sync(parent, next) {
+    const nodes = [...next.childNodes];
+    nodes.forEach((node, i) => {
+      const old = parent.childNodes[i];
+      if (!old) return parent.append(node);
+      if (old.nodeName !== node.nodeName || old.namespaceURI !== node.namespaceURI) {
+        old.replaceWith(node);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) {
+        if (old.nodeValue !== node.nodeValue) old.nodeValue = node.nodeValue;
+        return;
+      }
+      if(old.nodeName==='CANVAS')return;
+      if(old.dataset.qrcode&&old.dataset.qrcode===node.dataset.qrcode)return;
+      if(old.nodeName==='INPUT'&&node.id!==old.id){old.replaceWith(node);return;}
+      if(old.nodeName==='INPUT'&&node.id==='targetCustom'&&S.targetDraft===null)old.value=node.value;
+      if(old.nodeName==='INPUT'&&node.hasAttribute('readonly'))old.value=node.value;
+      if (old.hasAttribute('data-timer') && node.hasAttribute('data-timer')) return;
+      if (old.isEqualNode(node)) return;
+      for (const attr of [...old.attributes]) {
+        if(!node.hasAttribute(attr.name)){
+          if(old.classList.contains('dice-tray')&&['data-zoom','data-frame'].includes(attr.name))continue;
+          old.removeAttribute(attr.name);
+        }
+      }
+      for (const {name, value} of node.attributes) {
+        if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+      }
+      sync(old, node);
+    });
+    while (parent.childNodes.length > nodes.length) parent.lastChild.remove();
+  }
+  sync(root, template.content);
+}
+
 function render() {
   if (!S.creds || !S.state) {
     renderWelcome();
@@ -1491,694 +1249,471 @@ function render() {
     return;
   }
   const state = S.state;
-  document.title =
-    state.state === 'playing' && state.currentPlayerId === S.creds.playerId
-      ? `轮到你 · 六骰 Farkle`
-      : `${state.roomCode} · 六骰 Farkle`;
-  appEl.innerHTML = state.state === 'lobby' ? renderLobby() : renderGame();
+  document.title=(state.state==='playing'&&state.currentPlayerId===S.creds.playerId&&!S.local?'轮到你':state.roomCode)+' · 落日骰馆';
+  const lobby=state.state==='lobby';
+  const html=lobby?renderLobby():renderGame();
+  if(appEl.querySelector(lobby?'.lobby':'.game-layout'))updateView(appEl,html);
+  else appEl.innerHTML=html;
   updateConnectionUI();
   mountDiceTrays();
-  scrollLogToBottom();
+  if(!lobby)revealActivePlayer();
   renderModal();
   tick();
 }
+function soundMark(){
+  return icon(S.soundOn?'sound':'mute')+`<span class="icon-btn-label">${S.soundOn?'音效':'静音'}</span>`;
+}
 
-function renderTopbar({ showConn = false, showLeave = false } = {}) {
+function renderTopbar({showConn=false,showLeave=false}={}){
   return `<header class="topbar">
-    <div class="brand">
-      <span class="die mini" data-face="5" aria-hidden="true"></span>
-      <span class="brand-name">六骰 <small>FARKLE</small></span>
-    </div>
+    <div class="brand">${icon('hat')}<span>落日骰馆</span></div>
+    ${showConn?S.local?'<span class="conn-badge local">同机双人</span>':`<span class="conn-badge connecting" data-conn>连接中</span>`:''}
     <div class="topbar-right">
-      ${showConn ? '<span class="conn-badge connecting" data-conn>连接中</span>' : ''}
-      <button class="icon-btn ${S.soundOn ? '' : 'off'}" type="button" data-action="sound" aria-label="${S.soundOn ? '关闭音效' : '开启音效'}"><span aria-hidden="true">${S.soundOn ? '🔊' : '🔇'}</span><span class="icon-btn-label">${S.soundOn ? '音效 开' : '音效 关'}</span></button>
-      <button class="icon-btn" type="button" data-action="rules"><span aria-hidden="true">📖</span>规则</button>
-      ${showLeave ? '<button class="icon-btn" type="button" data-action="leave">离开</button>' : ''}
-    </div>
-  </header>`;
+      <button class="icon-btn ${S.soundOn?'':'off'}" type="button" data-action="sound" aria-label="${S.soundOn?'关闭音效':'开启音效'}">${soundMark()}</button>
+      <button class="icon-btn" type="button" data-action="rules">${icon('book')}规则</button>
+      ${showLeave?`<button class="icon-btn" type="button" data-action="leave">${icon('exit')}离开</button>`:''}
+    </div></header>`;
 }
 
-function renderWelcome() {
-  document.title = '六骰 · Farkle 多人骰子对战';
-  const welcome = S.welcome;
-  const tab = welcome.tab === 'join' ? 'join' : 'create';
-  const showResume = S.resume && S.resume.roomCode;
+function rowButton(path,kind,label,attrs,css=''){
+  return `<button type="button" class="btn ${css}" data-action="${path}" ${attrs||''}>${icon(kind)}<span>${label}</span></button>`;
+}
 
-  const hero = `<section class="hero" aria-label="游戏介绍">
-    <span class="hero-tag">打开即玩 · 无需注册</span>
-    <h1 class="hero-title">六骰</h1>
-    <p class="hero-sub">FARKLE · 多人骰子对战</p>
-    <p class="hero-desc">经典法尔克（Farkle）六骰玩法。轮流掷骰、挑出计分组合，在空掷前<strong>见好就收</strong>，率先达到目标总分的人赢下牌桌。</p>
-    <div class="hero-dice-field" aria-hidden="true">
-      <div class="die hero-die d1" data-face="4" style="--die-size: 86px"></div>
-      <div class="die hero-die d2" data-face="5" style="--die-size: 106px"></div>
-      <div class="die hero-die d3" data-face="1" style="--die-size: 78px"></div>
-      <div class="die hero-die d4" data-face="6" style="--die-size: 84px"></div>
-    </div>
-    <ul class="hero-features">
-      <li>2–10 人同房轮流对决</li>
-      <li>任意设备打开浏览器即玩</li>
-      <li>空掷清零 · 连击重掷</li>
-    </ul>
-  </section>`;
+function presetGroup(value,action){
+  return `<div class="target-presets" role="group" aria-label="目标分">${TARGET_PRESETS.map(n=>
+    `<button type="button" class="chip ${value===n?'active':''}" data-action="${action}" data-target="${n}" aria-pressed="${value===n}">${formatNum(n)}</button>`).join('')}</div>`;
+}
 
-  const tabs = `<div class="tabs" role="tablist" aria-label="创建或加入房间">
-    <button type="button" class="tab-btn ${tab === 'create' ? 'active' : ''}" role="tab" aria-selected="${tab === 'create'}" data-action="welcome-tab" data-tab="create">创建房间</button>
-    <button type="button" class="tab-btn ${tab === 'join' ? 'active' : ''}" role="tab" aria-selected="${tab === 'join'}" data-action="welcome-tab" data-tab="join">加入房间</button>
-  </div>`;
+function goOnline(){
+  syncWelcomeFromDom();
+  const value=S.welcome.server?.trim()||'';
+  try {
+    if(!value||/\s/.test(value)||(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value)&&!/^https?:\/\//i.test(value)))throw Error();
+    const bare=!/^https?:\/\//i.test(value);
+    const url=new URL(bare?'https://'+value:value);
+    if(bare&&isPrivateAddress(url.hostname))url.protocol='http:';
+    if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error();
+    const room=normalizeCodeInput(url.searchParams.get('room'));
+    url.hash='';url.search='';url.pathname='/';
+    if(room.length===4)url.searchParams.set('room',room);
+    try{localStorage.setItem('saloon4:address',url.origin);}catch{}
+    location.assign(url.toString());
+  }catch{
+    S.welcome.error='请填写有效的大厅网址，例如 http://192.168.1.8:3000';
+    renderWelcome();
+  }
+}
 
-  const nameField = `<div class="field">
-    <label class="field-label" for="welcomeName">你的昵称 <small>最多 12 个字</small></label>
-    <input id="welcomeName" class="text-input" name="name" type="text" maxlength="12" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如：骰神小六" value="${esc(welcome.name)}" />
-  </div>`;
+function startPassPlay(){
+  syncWelcomeFromDom();
+  const names=[S.welcome.name.trim()||'红岩',S.welcome.name2?.trim()||'银杉'];
+  if(names[0]===names[1]){
+    S.welcome.error='两个座位请使用不同的昵称';
+    renderWelcome();return;
+  }
+  closeStream();
+  resetRoomTransient();
+  S.local=true;
+  S.state=null;
+  const table=startLocal(names,S.welcome.target);
+  S.creds={playerId:table.currentPlayerId,roomCode:table.roomCode,token:'local-'+Math.random()};
+  acceptState(table);
+}
 
-  const createForm = `<form id="createForm" class="entry-form" autocomplete="off">
-    ${nameField}
-    <div class="field">
-      <span class="field-label">目标总分 <small>开局前房主可调整</small></span>
-      <div class="target-chips" role="group" aria-label="选择目标总分">
-        ${TARGET_PRESETS.map(
-          (value) =>
-            `<button type="button" class="chip ${Number(welcome.target) === value ? 'active' : ''}" data-action="welcome-target" data-target="${value}" aria-pressed="${Number(welcome.target) === value}">${formatNum(value)}</button>`
-        ).join('')}
-      </div>
-    </div>
-    <button type="submit" class="btn primary big submit-btn">创建房间</button>
-    <p class="entry-note">创建后把邀请链接或 4 位房间码发给朋友，2 人即可开局</p>
-  </form>`;
+function returnHome(){
+  if(S.local){S.welcome.screen='home';S.welcome.mode='online';}
+  closeStream();
+  resetRoomTransient();
+  S.state=S.creds=null;
+  S.local=false;
+  S.welcome.error='';
+  S.welcome.tab='create';
+  render();
+}
 
-  const joinForm = `<form id="joinForm" class="entry-form" autocomplete="off">
-    ${nameField}
-    <div class="field">
-      <label class="field-label" for="welcomeCode">房间码 <small>向房主索取 4 位房间码</small></label>
-      <input id="welcomeCode" class="text-input code-input" name="roomCode" type="text" maxlength="4" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="例如 A3K9" value="${esc(welcome.joinCode)}" />
-    </div>
-    <button type="submit" class="btn primary big submit-btn">加入房间</button>
-    <p class="entry-note">也可以直接点开朋友发来的邀请链接</p>
-  </form>`;
-
-  appEl.innerHTML = `${renderTopbar()}
-    <main class="welcome">
-      ${hero}
-      <section class="panel entry-card" aria-label="${tab === 'create' ? '创建房间' : '加入房间'}">
-        <h2 class="entry-heading">${tab === 'create' ? '开一桌，等朋友来战' : '加入牌桌，掷出好运气'}</h2>
-        <p class="entry-sub">${tab === 'create' ? '起个名字、选好目标分，房间立刻开好。' : '输入房主分享的房间码，加入后等待开局。'}</p>
-        ${
-          showResume
-            ? `<div class="resume-card">
-                <div class="resume-info"><strong>继续上次的房间 ${esc(S.resume.roomCode)}</strong>${esc(S.resume.name || '玩家')} · 点击回到牌桌</div>
-                <button type="button" class="btn primary small" data-action="resume">继续</button>
-              </div>`
-            : ''
-        }
-        ${tabs}
-        ${welcome.error ? `<p class="form-error" role="alert">${esc(welcome.error)}</p>` : ''}
-        ${tab === 'create' ? createForm : joinForm}
-        <div class="entry-footer">
-          <span>第一次玩法尔克？</span>
-          <button type="button" class="link-btn" data-action="rules">玩法与计分规则 →</button>
+// One native keyboard field, four stamped digits.
+function paintCodeInput(){
+  const el=document.getElementById('welcomeCode');
+  if(!el)return;
+  document.querySelectorAll('.code-slots b').forEach((cell,i)=>{
+    cell.textContent=el.value[i]||'';
+    cell.classList.toggle('next',i===el.value.length);
+  });
+  const button=document.getElementById('joinNow');
+  button.disabled=S.busy||el.value.length!==4;
+  button.setAttribute('aria-label',el.value.length===4?'加入房间 '+el.value:'输入四位房间码后加入');
+}
+// A private rehearsal uses the actual tray and the same sampler as a scored turn.
+// The replay key and faces stay in this page. No room is created.
+let practice=null;
+function renderPractice(){
+  document.title='试掷 · 落日骰馆';
+  if(!practice)practice={faces:[],rollSeed:'',keep:true};
+  const {faces,keep}=practice;
+  const count=faces.length;
+  const result=count?'点数　'+[...faces].sort((a,b)=>a-b).join(' · '):'选一种投法，看看骰子会停在哪里';
+  updateView(appEl,`<div class="trial">${renderTopbar()}
+    <main class="practice-board">
+      <section class="practice-felt">
+        ${trayMarkup(faces,count,false,'试掷骰盘')}
+        <p role="status" class="practice-result">${result}</p>
+      </section>
+      <section class="panel practice-panel">
+        <div class="inn-cap"><span>试掷</span>${flourish()}<small>不计分</small></div>
+        <div class="action-orbs">
+          ${actionButton('throw','dice','掷六颗','看碰撞与回弹',true,'try-six')}
+          ${actionButton('settle','star','最后一搏','单骰特写',true,'try-last')}
+        </div>
+        <label class="keep-felt"><input type="checkbox" id="keepFelt" ${keep?'checked':''}>保留自然落点，暂停自动排序</label>
+        <div class="inn-links">
+          <button type="button" class="inn-back" data-action="try-replay" ${count?'':'disabled'}>${icon('refresh')}重看刚才</button>
+          <button type="button" class="inn-back" data-action="screen" data-screen="home">${icon('exit')}返回大厅</button>
         </div>
       </section>
-    </main>`;
+    </main></div>`);
+  mountDiceTrays();
 }
-
-function renderLobby() {
-  const state = S.state;
-  const meId = S.creds.playerId;
-  const isHost = state.hostId === meId;
-  const players = state.players;
-  const minPlayers = state.limits.minPlayers;
-  const missing = Math.max(0, minPlayers - players.length);
-  const inviteUrl = inviteUrlFor(state.roomCode);
-
-  const playerRows = players
-    .map((player) => {
-      const tags = [];
-      if (player.isHost) tags.push('<span class="badge gold">房主</span>');
-      if (player.id === meId) tags.push('<span class="badge me">我</span>');
-      const canKick = isHost && player.id !== meId;
-      return `<li class="lobby-player ${player.id === meId ? 'me' : ''}">
-        <span class="avatar" style="--hue:${hueFor(player.id)}" aria-hidden="true">${esc(initialOf(player.name))}</span>
-        <div class="lobby-player-main"><span class="lobby-player-name" title="${esc(player.name)}">${esc(player.name)}</span>${tags.join('')}</div>
-        <span class="online-state ${player.online ? 'on' : 'off'}">${player.online ? '在线' : '离线'}</span>
-        ${canKick ? `<button type="button" class="btn tiny danger" data-action="kick" data-player-id="${esc(player.id)}">移出</button>` : ''}
-      </li>`;
-    })
-    .join('');
-
-  const waitingRow =
-    players.length < state.limits.maxPlayers
-      ? `<li class="lobby-waiting">还差牌友？把邀请链接或房间码发给朋友，最多 ${state.limits.maxPlayers} 人同桌。</li>`
-      : '';
-
-  const presetButtons = TARGET_PRESETS.filter(
-    (value) => value >= state.limits.minTarget && value <= state.limits.maxTarget
-  )
-    .map(
-      (value) =>
-        `<button type="button" class="chip ${state.targetScore === value ? 'active' : ''}" data-action="set-target" data-target="${value}" aria-pressed="${state.targetScore === value}">${formatNum(value)} 分</button>`
-    )
-    .join('');
-
-  const settings = isHost
-    ? `<div class="target-presets" role="group" aria-label="常用目标分">${presetButtons}</div>
-       <form id="targetForm" class="target-custom" autocomplete="off">
-         <input id="targetCustom" class="text-input" type="number" inputmode="numeric" min="${state.limits.minTarget}" max="${state.limits.maxTarget}" step="1000" value="${esc(S.targetDraft ?? String(state.targetScore))}" aria-label="自定义目标总分" placeholder="自定义目标分" />
-         <button type="submit" class="btn small outline-gold">应用</button>
-       </form>
-       <p class="start-hint">可设 ${formatNum(state.limits.minTarget)} ~ ${formatNum(state.limits.maxTarget)} 分之间的整数</p>`
-    : `<p class="start-hint">只有房主可以修改目标总分。</p>`;
-
-  const startArea = isHost
-    ? `<button type="button" class="btn primary big" data-action="start-game" ${missing > 0 ? 'disabled' : ''}>${missing > 0 ? `还差 ${missing} 位玩家` : '开始对局'}</button>
-       <p class="start-hint">${missing > 0 ? `至少 ${minPlayers} 人可以开局，把房间分享给朋友吧。` : '人齐了就可以开始，所有人都会同步进入牌桌。'}</p>`
-    : `<p class="wait-note">等待房主开始对局…</p>
-       <p class="start-hint">当前 ${players.length} 人，至少 ${minPlayers} 人即可开局。</p>`;
-
-  return `<div class="room-view">
-    ${renderTopbar({ showConn: true, showLeave: true })}
-    <main class="lobby">
-      <section class="panel lobby-head">
-        <div class="lobby-head-main">
-          <div class="eyebrow">房间已就绪 · 等待牌友入座</div>
-          <div class="room-code-row">
-            <button type="button" class="room-code" data-action="copy-code" title="点击复制房间码" aria-label="房间码 ${esc(state.roomCode)}，点击复制">${esc(state.roomCode)}</button>
-            <button type="button" class="btn small ghost" data-action="copy-code">复制房间码</button>
-          </div>
-          <div class="share-box">
-            <input class="share-input" type="text" readonly value="${esc(inviteUrl)}" aria-label="邀请链接" />
-            <button type="button" class="btn small primary" data-action="copy-link">复制邀请链接</button>
-          </div>
-          <p class="hint">好友打开邀请链接后输入昵称即可加入；也可以直接告诉对方 4 位房间码。若链接以 <strong>127.0.0.1</strong> 或 <strong>localhost</strong> 开头，同一 Wi-Fi 下的手机无法打开，请换成电脑的局域网 IP 或部署到公网。</p>
-        </div>
-        <div class="lobby-count" aria-label="当前人数">
-          <strong>${players.length}<span> / ${state.limits.maxPlayers}</span></strong>
-          <small>已入座</small>
-        </div>
-      </section>
-
-      <div class="lobby-grid">
-        <section class="panel lobby-panel" aria-labelledby="lobbyPlayersTitle">
-          <h2 class="section-title" id="lobbyPlayersTitle">牌桌座位 <small>${players.length} 人在线候场</small></h2>
-          <ul class="lobby-players">${playerRows}${waitingRow}</ul>
-        </section>
-
-        <section class="panel lobby-panel settings-block" aria-labelledby="lobbySettingsTitle">
-          <h2 class="section-title" id="lobbySettingsTitle">对局设置 <small>${isHost ? '你是房主' : '仅房主可操作'}</small></h2>
-          <div>
-            <div class="eyebrow">TARGET SCORE</div>
-            <div class="target-show">${formatNum(state.targetScore)}<small>分 · 率先达到者获胜</small></div>
-          </div>
-          ${settings}
-          <div class="settings-divider"></div>
-          <div class="start-area">${startArea}</div>
-        </section>
-      </div>
-
-      <section class="panel lobby-rules" aria-label="玩法简介">
-        <p><strong>快速了解玩法：</strong>每回合首次点「投掷」掷骰，之后点「重投」继续；点选要计分的骰子后，可以继续「重投」或「结算」存分。没有可计分的骰子会「空掷」，本轮累计清零；选完全部可选骰子、没有剩余骰子时触发「连击」，重投会重掷全部 6 颗。</p>
-        <button type="button" class="link-btn" data-action="rules">查看完整规则与计分表 →</button>
-      </section>
-    </main>
-  </div>`;
-}
-
-function renderPlayerCard(player, state, meId) {
-  const isCurrent = state.state === 'playing' && state.currentPlayerId === player.id;
-  const isWinner = state.state === 'finished' && state.winnerId === player.id;
-  const tags = [];
-  if (player.id === state.hostId) tags.push('<span class="mini-badge gold">房主</span>');
-  if (player.id === meId) tags.push('<span class="mini-badge me">我</span>');
-  if (isWinner) tags.push('<span class="mini-badge win">胜</span>');
-  if (!player.online) tags.push('<span class="mini-badge offline">离线</span>');
-  const pct = state.targetScore > 0 ? Math.min(100, Math.max(0, (player.score / state.targetScore) * 100)) : 0;
-  return `<div class="player-card ${player.id === meId ? 'me' : ''} ${isCurrent ? 'current' : ''} ${isWinner ? 'winner' : ''} ${player.online ? '' : 'offline'}">
-    <span class="avatar" style="--hue:${hueFor(player.id)}" aria-hidden="true">${esc(initialOf(player.name))}</span>
-    <div class="player-card-main">
-      <div class="player-name-row"><span class="player-name" title="${esc(player.name)}">${esc(player.name)}</span>${tags.join('')}</div>
-      <div class="score-line"><span class="score-value">${formatNum(player.score)}</span><span class="score-unit">分</span>${isCurrent ? '<span class="turn-tag">行动中</span>' : ''}</div>
-      <div class="score-bar" role="presentation"><span style="width:${pct.toFixed(1)}%"></span></div>
-    </div>
-  </div>`;
-}
-
-function timerLabelFor(state) {
-  if (!state || state.state !== 'playing') return '';
-  if (state.phase === 'bust') return '即将轮到下一位';
-  const current = getPlayer(state.currentPlayerId);
-  if (current && current.online === false) return '离线托管倒计时';
-  if (state.currentPlayerId === S.creds?.playerId) return '剩余思考时间';
-  return '等待行动';
-}
-
-function phaseTaskFor(state) {
-  if (state.state !== 'playing') return '';
-  if (state.phase === 'bust') return '本轮空掷，等待下一位';
-  if (state.phase === 'select') return '点选要计分的骰子';
-  const current = getPlayer(state.currentPlayerId);
-  if (current && current.online === false) return '离线托管中，倒计时结束将自动行动';
-  if (state.hotDice) return '连击！全部骰子已计分，可重掷全部 6 颗';
-  if (state.turnScore > 0) return '已累计分数，可重投或直接结算';
-  return '点「投掷」掷出骰子，开始本轮';
-}
-
-function renderComboBanner(sub = '全部骰子计分 · 重投将重掷 6 颗') {
-  return `<div class="combo-banner" role="status">
-      <span class="combo-title">连击</span>
-      <span class="combo-sub">${esc(sub)}</span>
-    </div>`;
-}
-
-function renderStage(state, current, myTurn) {
-  if (state.state === 'finished') {
-    const winner = getPlayer(state.winnerId);
-    return `<div class="dice-stage">
-      <div class="win-stage">
-        <span class="win-stage-icon" aria-hidden="true">🏆</span>
-        <h3 class="win-stage-title">${esc(winner?.name || '胜者')} 获胜</h3>
-        <p class="win-stage-sub">最终 ${formatNum(winner?.score || 0)} 分 · 目标 ${formatNum(state.targetScore)} 分</p>
-      </div>
-    </div>`;
+async function rehearse(n){
+  if(S.creds||S.rolling||!practice||(!n&&!practice.faces.length))return;
+  const target=practice;
+  if(n){
+    target.faces=Array.from({length:n},()=>1+Math.floor(Math.random()*6));
+    target.rollSeed=randomKey(8);
   }
-
-  if (S.rolling) {
-    const count = Math.max(1, Math.min(6, S.rollAnim?.count || state.diceRemaining || 6));
-    const rollSeq = Number(S.rollAnim?.rollSeq) || state.rollSeq || 0;
-    const caption = myTurn ? '骰子正在骰盘中翻滚，稍等它们停稳…' : `观看 ${esc(current?.name || '对手')} 掷骰子…`;
-    return `<div class="dice-stage">
-      ${renderRollingTray(count, S.rollAnim?.id || 'roll', rollSeq)}
-      <p class="stage-caption">${caption}</p>
-    </div>`;
+  const roll={rollSeed:target.rollSeed,count:target.faces.length,keep:target.keep&&target.faces.length>1};
+  S.rolling=true;S.rollAnim=roll;
+  const label=appEl.querySelector('.practice-result');
+  label.textContent=roll.count===1?'最后一搏…':'骰子翻滚中…';
+  appEl.querySelectorAll('.practice-panel .orb,#keepFelt,[data-action="try-replay"]').forEach(e=>e.disabled=true);
+  try{await completeRollAnimation(roll,target.faces);}
+  finally{
+    if(S.rollAnim===roll){
+      stopRolling();S.rolling=false;
+      if(practice===target)renderPractice();
+    }
   }
-
-  if (state.phase === 'bust' && state.bust) {
-    const lostText =
-      state.bust.lost > 0 ? `本轮累计的 ${formatNum(state.bust.lost)} 分全部清零` : '没有可以计分的骰子';
-    return `<div class="dice-stage">
-      <div class="bust-banner">
-        <span class="bust-title">空掷</span>
-        <span class="bust-sub">${esc(state.bust.playerName)} · ${lostText}</span>
-      </div>
-      ${renderStaticTray(state.bust.roll, { bust: true, label: '空掷的骰子', rollSeq: state.rollSeq })}
-      <p class="stage-caption">没有可以计分的组合，本轮空掷。马上轮到下一位玩家…</p>
-    </div>`;
-  }
-
-  if (state.phase === 'select') {
-    const canPick = myTurn;
-    const pickedAll =
-      canPick && state.currentRoll.length > 0 && S.selected.size === state.currentRoll.length && scoreExact(state.currentRoll) > 0;
-    const tray = renderStaticTray(state.currentRoll, {
-      interactive: canPick,
-      label: canPick ? '本次投掷的骰子，点击选中保留' : '本次投掷的骰子',
-      rollSeq: state.rollSeq,
-    });
-    const caption = canPick
-      ? '点击骰盘里的骰子选出能计分的组合；选中的每一颗骰子都必须参与计分。'
-      : `观看 ${esc(current?.name || '对手')} 选择骰子…`;
-    return `<div class="dice-stage">
-      ${pickedAll ? renderComboBanner() : ''}
-      ${tray}
-      <p class="stage-caption">${caption}</p>
-    </div>`;
-  }
-
-  const ghostCount = Math.max(0, Math.min(6, state.diceRemaining || 6));
-  let caption;
-  if (myTurn) {
-    if (state.hotDice) caption = '连击！全部骰子已计分，点「重投」将重掷全部 6 颗。';
-    else if (state.turnScore > 0) caption = `已累计 ${formatNum(state.turnScore)} 分。点「重投」继续掷剩下的 ${state.diceRemaining} 颗，或点「结算」直接存分。`;
-    else caption = '点「投掷」掷出骰子开始。单方块、三同点、顺子、三对等都能得分。';
-  } else {
-    const offline = current && current.online === false;
-    caption = offline
-      ? `${current.name} 暂时离线，倒计时结束后将由系统自动托管。`
-      : `等待 ${current?.name || '对手'} 掷骰子…`;
-  }
-  return `<div class="dice-stage">
-    ${state.hotDice ? renderComboBanner('全部骰子已计分 · 重投重掷 6 颗') : ''}
-    ${renderGhostTray(ghostCount)}
-    <p class="stage-caption">${esc(caption)}</p>
-  </div>`;
 }
-
-function renderActionOrbs({
-  rerollAction,
-  settleAction,
-  rerollMeta,
-  settleMeta,
-  canReroll,
-  canSettle,
-  rerollLabel = '重投',
-  solo = false,
-}) {
-  const rerollIcon = `<svg class="orb-icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
-      <path d="M52 24C45 12 31 8 19 13 8 18 2 29 3 42" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round"/>
-      <path d="M47 29l5-14-15-4" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M12 40c7 12 21 16 33 11 11-5 17-16 16-29" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round"/>
-      <path d="M17 35l-5 14 15 4" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>`;
-  const settleIcon = `<svg class="orb-icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
-      <path d="M10 34l14 14 30-32" fill="none" stroke="currentColor" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>`;
-  const settleButton = settleAction
-    ? `<button type="button" class="action-orb settle" data-action="${settleAction}" ${canSettle ? '' : 'disabled'}>
-        <span class="orb-ring"><span class="orb-glass">${settleIcon}</span></span>
-        <span class="orb-name">结算</span>
-        <span class="orb-meta">${esc(settleMeta)}</span>
-      </button>`
-    : '';
-  return `<div class="action-orbs${solo ? ' solo' : ''}" role="group" aria-label="骰子操作">
-      <button type="button" class="action-orb reroll" data-action="${rerollAction}" ${canReroll ? '' : 'disabled'}>
-        <span class="orb-ring"><span class="orb-glass">${rerollIcon}</span></span>
-        <span class="orb-name">${esc(rerollLabel)}</span>
-        <span class="orb-meta">${esc(rerollMeta)}</span>
+function renderWelcome(){
+  if(S.welcome.screen==='practice')return renderPractice();
+  if(standalone||S.welcome.screen==='local')return phoneWelcome();
+  const w=S.welcome;
+  document.title='落日骰馆 · 四位码联机';
+  const code=normalizeCodeInput(w.joinCode);
+  const nav=(screen,mark,label)=>`<button type="button" class="inn-back" data-action="screen" data-screen="${screen}">${icon(mark)}${label}</button>`;
+  const onlineLobby=`<div class="inn-desk rapid">
+    <div class="inn-cap"><span>牌桌大厅</span>${flourish()}<small>2–10 人</small></div>
+    ${S.resume?rowButton('resume','refresh','回到房间 '+esc(S.resume.roomCode),'','resume'):''}
+    <label class="saloon-name">${icon('hat')}<span>昵称</span>
+      <input id="welcomeName" type="text" placeholder="留空随机取名" value="${esc(w.name)}" autocomplete="off" maxlength="12" autocorrect="off" enterkeyhint="next" aria-label="昵称，留空随机取名">
+    </label>
+    <form id="createForm">
+      <button class="entry entry-gold raise-table" type="submit" ${S.busy?'disabled':''}>
+        <span class="entry-glyph">${icon('create')}</span><span class="entry-copy"><b>创建房间</b><small>生成四位码，邀请朋友</small></span>
+        <span class="entry-arrow" aria-hidden="true">›</span>
       </button>
-      ${settleButton}
-    </div>`;
-}
-
-function renderControls(state, current, myTurn) {
-  if (state.state === 'finished') {
-    return `<p class="wait-note">本局已经结束，等待房主开启下一局。</p>`;
-  }
-
-  if (state.phase === 'bust') {
-    return `<div class="empty-roll-controls" data-state="empty-roll">
-        <span class="empty-roll-badge">空掷</span>
-        <p class="bust-note">${esc(state.bust?.playerName || current?.name || '玩家')} 本轮没有可计分的骰子，本轮累计分清零。展示结束后自动进入下一位玩家的回合。</p>
-      </div>`;
-  }
-
-  if (state.phase === 'await_roll') {
-    if (!myTurn) {
-      const offlineNote = current && current.online === false ? ' · 对方离线，稍后自动托管' : '';
-      return `<p class="wait-note">等待 ${esc(current?.name || '对手')} 行动${offlineNote}</p>`;
-    }
-    const canBank = state.turnScore > 0;
-    const remaining = Math.max(1, Math.min(6, state.diceRemaining || 6));
-    const firstRoll = !state.hotDice && state.turnScore === 0 && remaining === 6;
-    if (firstRoll) {
-      return `<div class="roll-controls first-roll">
-        ${renderActionOrbs({
-          rerollAction: 'roll',
-          rerollLabel: '投掷',
-          rerollMeta: S.rolling ? '骰子飞舞中…' : '6 颗骰子',
-          canReroll: !S.rolling,
-          solo: true,
-        })}
-        <p class="control-hint">点「投掷」掷出 6 颗骰子，开始本轮。</p>
-      </div>`;
-    }
-    let rerollMeta;
-    if (S.rolling) rerollMeta = '骰子飞舞中…';
-    else if (state.hotDice && state.diceRemaining === 6) rerollMeta = '重掷全部 6 颗';
-    else if (remaining === 6 && state.turnScore === 0) rerollMeta = '投掷 6 颗';
-    else rerollMeta = `投掷剩下的 ${remaining} 颗`;
-    const settleMeta = canBank ? `+${formatNum(state.turnScore)} 分` : '暂无可结算分';
-    const hint = state.hotDice
-      ? `<strong>连击！全部骰子已计分。</strong>点「重投」重掷全部 6 颗，或点「结算」收下 <strong>${formatNum(state.turnScore)}</strong> 分。`
-      : state.turnScore > 0
-        ? `已累计 <strong>${formatNum(state.turnScore)}</strong> 分：点「重投」继续投掷剩下的 ${remaining} 颗，或点「结算」直接存分。`
-        : '点「投掷」掷出 6 颗骰子开始。掷出得分组合后，选择骰子即可继续重投或结算。';
-    return `<div class="roll-controls">
-        ${renderActionOrbs({
-          rerollAction: 'roll',
-          settleAction: 'bank',
-          rerollMeta,
-          settleMeta,
-          canReroll: !S.rolling,
-          canSettle: canBank && !S.rolling,
-        })}
-        <p class="control-hint">${hint}</p>
-      </div>`;
-  }
-
-  const n = S.selected.size;
-  if (!myTurn) {
-    return `<div class="selection-panel">
-      <div class="selection-info"><span class="selection-count">轮到 ${esc(current?.name || '对手')} 选择</span></div>
-      <p class="wait-note">对方正在挑选计分骰子…</p>
-    </div>`;
-  }
-
-  const indices = selectedIndices();
-  const preview = scoreExact(indices.map((i) => state.currentRoll[i]));
-  const valid = n > 0 && preview > 0;
-  const total = state.turnScore + preview;
-  let previewClass = 'muted';
-  let previewText = '点选骰子来计分';
-  if (n > 0) {
-    if (preview > 0) {
-      previewClass = 'ok';
-      previewText = `这组可计 +${formatNum(preview)} 分`;
-    } else {
-      previewClass = 'bad';
-      previewText = '这组选择没法全部计分，换一换试试';
-    }
-  }
-  const remaining = Math.max(0, state.currentRoll.length - n);
-  let hint;
-  if (valid) {
-    hint =
-      remaining === 0
-        ? `<strong>连击！</strong>这次掷出的骰子全部计分。点「重投」将重掷全部 6 颗；点「结算」把本轮累计 <strong>${formatNum(total)}</strong> 分收入总分。`
-        : `点「重投」继续投掷剩下的 ${remaining} 颗；点「结算」把本轮累计 <strong>${formatNum(total)}</strong> 分收入总分。`;
-  } else if (n > 0) {
-    hint = '这组选择没法全部计分，换一换；选中的每一颗骰子都要参与计分。';
-  } else {
-    hint = '点选能计分的骰子；选中的每一颗骰子都要参与计分。';
-  }
-  const rerollMeta = valid ? (remaining === 0 ? '重掷全部 6 颗' : `投掷剩下 ${remaining} 颗`) : '先选得分骰子';
-  const settleMeta = valid ? `+${formatNum(total)} 分` : '先选得分骰子';
-  return `<div class="selection-panel">
-      <div class="selection-info">
-        <span class="selection-count">已选 ${n} / ${state.currentRoll.length} 颗</span>
-        <span class="selection-preview ${previewClass}" data-selection-preview>${previewText}</span>
-        <button type="button" class="pick-best-btn" data-action="auto-pick">帮我选最优组合</button>
-      </div>
-      ${renderActionOrbs({
-        rerollAction: 'keep-roll',
-        settleAction: 'keep-bank',
-        rerollMeta,
-        settleMeta,
-        canReroll: valid,
-        canSettle: valid,
-      })}
-      <p class="control-hint">${hint}</p>
-    </div>`;
-}
-
-function renderLog(state) {
-  const entries = state.log || [];
-  if (!entries.length) return '<div class="log-empty">对局开始后，这里会记录每一次掷骰与得分。</div>';
-  return entries
-    .slice(-80)
-    .map((entry) => {
-      const icon = LOG_ICONS[entry.kind] || '•';
-      return `<div class="log-item kind-${esc(entry.kind)}">
-        <span class="log-icon" aria-hidden="true">${icon}</span>
-        <span class="log-text">${esc(entry.text)}</span>
-        <span class="log-time">${formatClock(entry.ts)}</span>
-      </div>`;
-    })
-    .join('');
-}
-
-function scrollLogToBottom() {
-  const list = document.getElementById('logList');
-  if (list) list.scrollTop = list.scrollHeight;
-}
-
-function renderWinnerBanner(state) {
-  const winner = getPlayer(state.winnerId);
-  const isHost = state.hostId === S.creds?.playerId;
-  return `<div class="win-banner panel">
-    <span>🏆 ${esc(winner?.name || '胜者')} 以 ${formatNum(winner?.score || 0)} 分获胜！</span>
-    <div class="win-banner-actions">
-      <button type="button" class="btn small ghost" data-action="show-win">查看结算</button>
-      ${isHost ? '<button type="button" class="btn small primary" data-action="rematch">再来一局</button><button type="button" class="btn small ghost" data-action="to-lobby">返回大厅</button>' : ''}
-    </div>
+    </form>
+    <div class="brass-rule"><span>输入房间码</span></div>
+    <form class="code-form" id="joinForm" autocomplete="off">
+      <label class="code-stamp">
+        <span class="code-slots" aria-hidden="true"><b></b><b></b><b></b><b></b></span>
+        <input class="room-entry" id="welcomeCode" type="text" inputmode="numeric" enterkeyhint="go" maxlength="4" pattern="[0-9]{4}" value="${esc(code)}" autocorrect="off" spellcheck="false" autocomplete="off" aria-label="四位数字房间码">
+      </label>
+      <button type="submit" id="joinNow" class="entry entry-jade">${icon('join')}<span>加入</span></button>
+    </form>
+    <p id="joinStatus" role="status" class="${w.error?'error':'hint'}" ${!w.error&&!S.busy?'hidden':''}>${esc(w.error||(S.busy?'正在连接牌桌…':''))}</p>
+    <div class="inn-links">${nav('local','pair','同机双人')}${nav('practice','dice','试掷')}${nav('about','book','联机帮助')}</div>
   </div>`;
+  const guide=`<div class="inn-desk how-to"><div class="eyebrow">SUNSET SALOON · 4.0</div>
+    <h2>四个数字，围坐一桌</h2><p><b>房主</b>　点「创建房间」，把四位房间码告诉朋友。在房间里设定目标分，至少两人在线就能开局。</p>
+    <p><b>朋友</b>　打开同一个大厅网址，输入四个数字后点「加入」。也能点邀请链接直接填好房间码。</p>
+    <p><b>局域网</b>　同一 Wi-Fi 下打开房主提供的局域网网址。使用互联网网址时，大家可以不在同一个网络。</p>
+    <details><summary>输对了房间码，仍然找不到房间</summary><p>核对大厅网址，切勿把 localhost 或 127.0.0.1 发给朋友。开局后新玩家不能加入。刷新原标签页可以尝试恢复原座位。</p></details>
+    <p class="hint">房间码只有四位，请只告诉朋友。开局前请核对名单。</p>${nav('home','hat','返回大厅')}</div>`;
+  updateView(appEl,`<div class="welcome frontier instant">${renderTopbar()}
+    <main class="home"><div class="poster">${sunset()}
+      <div class="poster-title"><div>✦　SUNSET SALOON　✦</div><h1>落日骰馆</h1>${flourish()}</div>
+      <p>六颗骰子，见好就收，还是再搏一把？</p></div>
+      <section class="panel desk">${w.screen==='about'?guide:onlineLobby}</section></main></div>`);
+  paintCodeInput();mountDiceTrays();
+}
+function waitingEntry(){
+  const line=document.getElementById('joinStatus');
+  if(!line)return;
+  line.textContent='正在连接牌桌…';
+  line.className='hint';line.hidden=false;
+  for(const el of document.querySelectorAll('.rapid input, .rapid button')) el.disabled=true;
+}
+function roomInvitation(state){
+  const source=publicOrigins[originIndex];
+  const local=source&&isPrivateAddress(new URL(source).hostname);
+  return `<section class="panel code-ticket">
+    <div class="code-face">
+      <div class="ticket-legend">${icon('star')} 房间码 ${icon('star')}</div>
+      <button type="button" class="stamp-number" data-action="copy-code" aria-label="复制房间码 ${esc(state.roomCode)}">${esc(state.roomCode)}</button>
+    </div>
+    <div class="code-tools">
+      ${source?`<p class="room-destination">${local?'同一 Wi-Fi 下打开':'朋友打开'} <b>${esc(source)}</b></p>
+        <p class="slot-advice">输入上面的四位数字，点「加入」</p>`:
+        '<p class="room-destination">朋友打开同一个大厅网址，输入四位码加入。</p><p class="slot-advice">本机地址不能分享，请使用启动器显示的局域网网址。</p>'}
+      <div class="send-actions">${rowButton('copy-code','copy','复制房间码','','small')}
+        ${source?rowButton('copy-link','link','复制邀请链接','','small jade-send'):''}
+        ${publicOrigins.length>1?rowButton('next-ip','refresh','切换地址','','tiny'):''}</div>
+    </div>
+  </section>`;
+}
+function isPrivateAddress(host){
+  return /^(?:localhost$|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|.*\.local$)/i.test(host);
 }
 
-function renderGame() {
-  const state = S.state;
-  const meId = S.creds.playerId;
-  const current = getPlayer(state.currentPlayerId);
-  const myTurn = state.state === 'playing' && state.currentPlayerId === meId;
-  const isHost = state.hostId === meId;
-  const finished = state.state === 'finished';
-  const showBanner = finished && S.dismissedWinKey === finishedKeyOf(state);
-  const winner = finished ? getPlayer(state.winnerId) : null;
 
-  let eyebrow = 'TABLE';
-  let title = `${esc(current?.name || '等待')} 的回合`;
-  if (finished) {
-    eyebrow = 'SETTLEMENT';
-    title = `${esc(winner?.name || '胜者')} 获胜`;
-  } else if (state.phase === 'bust') {
-    eyebrow = 'EMPTY ROLL';
-    title = `${esc(current?.name || '玩家')} 空掷了`;
-  } else if (myTurn) {
-    eyebrow = 'YOUR TURN';
-    title = '轮到你了';
-  } else if (current) {
-    title = `${esc(current.name)} 的回合`;
-  }
+const loopback=['localhost','[::1]','0.0.0.0'].includes(location.hostname)||/^127\./.test(location.hostname);
+let publicOrigins=[],originIndex=0;
 
-  const showTimer = state.state === 'playing' && state.deadline != null;
-  const timer = showTimer
-    ? `<div class="timer" data-timer>
-        <div class="timer-track"><div class="timer-fill" data-timer-fill></div></div>
-        <div class="timer-label"><span data-timer-label>${esc(timerLabelFor(state))}</span> · <b data-timer-seconds>--</b>s</div>
-      </div>`
-    : '';
+async function loadInvitation(){
+  if(standalone)return;
+  if(loopback){
+    try {
+      const res=await fetch('/api/local-addresses');
+      const data=await res.json();
+      if(res.ok&&Array.isArray(data.origins))publicOrigins=data.origins;
+    }catch{}
+  }else publicOrigins=[location.origin];
+  if(S.state?.state==='lobby')render();
+}
 
-  const boardClass = `${myTurn ? 'is-myturn' : ''} ${state.phase === 'bust' ? 'is-bust' : ''}`.trim();
-
-  return `<div class="room-view">
-    ${renderTopbar({ showConn: true, showLeave: true })}
-    <main class="game-layout">
-      <aside class="panel scoreboard" aria-label="玩家计分板">
-        <div class="section-title"><span>牌桌玩家</span><span class="target-note">目标 ${formatNum(state.targetScore)} 分</span></div>
-        <div class="players-stack">${state.players.map((player) => renderPlayerCard(player, state, meId)).join('')}</div>
-      </aside>
-
-      <section class="board-column">
-        ${showBanner ? renderWinnerBanner(state) : ''}
-        <div class="panel board ${boardClass}">
-          <div class="board-head">
-            <div>
-              <div class="eyebrow">${eyebrow}</div>
-              <h2 class="turn-title">${title}</h2>
-            </div>
-            ${timer}
-          </div>
-
-          <div class="turn-score-row">
-            <div>
-              <span class="score-label">本轮累计</span>
-              <strong class="turn-score ${state.hotDice ? 'hot' : ''}" data-turn-score>${formatNum(state.turnScore)}</strong>
-            </div>
-            <div class="dice-meta">
-              ${state.hotDice ? '<span class="hot-badge">🔥 连击 · 可重掷 6 颗</span>' : ''}
-              ${state.state === 'playing' ? `<span class="dice-count">待掷 ${state.diceRemaining} 颗</span><span class="dice-task">${esc(phaseTaskFor(state))}</span>` : ''}
-            </div>
-          </div>
-
-          ${renderStage(state, current, myTurn)}
-
-          <div id="turnControls" class="turn-controls">${renderControls(state, current, myTurn)}</div>
-        </div>
-
-        <div class="panel log-panel">
-          <div class="section-title"><span>对局动态</span><small>${state.players.length} 位玩家</small></div>
-          <div class="log-list" id="logList" role="log" aria-live="polite">${renderLog(state)}</div>
-        </div>
+function renderLobby(){
+  const state=S.state;
+  const host=state.hostId===S.creds.playerId;
+  const missing=Math.max(0,state.limits.minPlayers-state.players.filter(p=>p.online).length);
+  const rows=state.players.map(p=>`<li class="lobby-player">
+    <span class="avatar" style="--hue:${hueFor(p.id)}">${esc(initialOf(p.name))}</span>
+    <span class="nick">${esc(p.name)}</span>
+    ${p.isHost?'<span class="tag">房主</span>':''}
+    ${p.id===S.creds.playerId?'<span class="tag jade">我</span>':''}
+    <span class="online-state ${p.online?'on':''}">${p.online?'在线':'离线'}</span>
+    ${host&&p.id!==S.creds.playerId?rowButton('kick','remove','移出',`data-player-id="${esc(p.id)}"`,'tiny danger'):''}</li>`).join('');
+  return `<div class="room-view">${renderTopbar({showConn:true,showLeave:true})}
+    <main class="lobby">
+      ${S.direct?directInvitation(state,host):roomInvitation(state)}
+      <section class="panel saloon-list"><h2>${icon('players')}入座玩家 <small>${state.players.length} / ${state.limits.maxPlayers} 人</small></h2>
+        <ul>${rows}</ul></section>
+      <section class="panel setup"><h2>${icon('cup')}本桌目标 <small>先到者胜</small></h2>
+        <div class="target-show">${formatNum(state.targetScore)} <small>分</small></div>
+        ${host?`${presetGroup(state.targetScore,'set-target')}
+          <form id="targetForm" class="target-custom">
+            <input id="targetCustom" class="text-input" type="number" inputmode="numeric" min="${state.limits.minTarget}" max="${state.limits.maxTarget}" step="1" value="${esc(S.targetDraft??String(state.targetScore))}" aria-label="自定义目标总分">
+            ${'<button type="submit" class="btn small">'+icon('check')+'应用</button>'}
+          </form>${rowButton('start-game','dice',missing?'还差 '+missing+' 位玩家':'开始对局',missing?'disabled':'','primary start-game')}`:
+          `<p class="wait-note">${icon('clock')}等待房主开始对局</p>`}
       </section>
-    </main>
-  </div>`;
+    </main></div>`;
 }
 
-/* ---------------------------------------------------------------- 弹窗 */
 
-function renderRulesModal() {
-  const guide = SCORE_GUIDE.map(
-    (item) =>
-      `<div class="score-row"><span class="score-row-label">${esc(item.label)}</span><span class="score-row-score">${esc(typeof item.score === 'number' ? formatNum(item.score) : item.score)}</span></div>`
-  ).join('');
-  return `<div class="modal-backdrop" data-backdrop="rules">
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="rulesTitle">
-      <button type="button" class="modal-close" data-action="close-rules" aria-label="关闭规则">×</button>
-      <div class="eyebrow">HOW TO PLAY</div>
-      <h2 class="modal-title" id="rulesTitle">Farkle 法尔克 · 六骰玩法</h2>
-      <p class="modal-sub">2–10 人轮流掷骰，攒高分、见好就收，率先达到目标总分的人获胜。</p>
-
-      <div class="rules-section">
-        <h3>回合流程</h3>
-        <ol class="rules-steps">
-          <li>轮到你时，每个回合首次点<strong>「投掷」</strong>掷出最多 <strong>6 颗骰子</strong>；之后继续投掷点「重投」。</li>
-          <li>点击骰子选出能计分的组合；选中的每一颗骰子都必须参与计分。</li>
-          <li>选好后点<strong>「重投」</strong>：保留选中的骰子并继续投掷剩下的骰子；如果所有可选骰子都被选中、<strong>没有剩余骰子</strong>，触发<strong>「连击」</strong>，重投会重掷全部 6 颗。</li>
-          <li>点<strong>「结算」</strong>：把选中的骰子和本轮已累计的分数一起存入总分，轮到下一位。已经累计得分后，也可以直接结算。</li>
-          <li>如果掷出的骰子<strong>没有任何计分组合</strong>，显示<strong>空掷</strong>：本轮累计的分数全部清零，轮到下一位。</li>
-          <li>率先达到目标总分（默认 10,000 分）的玩家获胜。</li>
-        </ol>
-      </div>
-
-      <div class="rules-section">
-        <h3>计分速查</h3>
-        <div class="score-guide">${guide}</div>
-        <p class="rules-note"><strong>组合说明：</strong>只有同一次掷出的骰子可以组合计分；一次掷出多组时分数相加（例如 1、1、5 = 250 分）。选中的每颗骰子都必须参与计分。顺子 1-2-3-4-5 = 500 分、2-3-4-5-6 = 750 分、1-2-3-4-5-6 = 1500 分；三对（三个不同点数的对子，如 2-2-4-4-6-6）= 1000 分。四同点、五同点、六同点分别按三同点的 2、4、8 倍计分。</p>
-      </div>
-
-      <div class="modal-actions rules-actions">
-        <button type="button" class="btn primary" data-action="close-rules">知道了，开始玩</button>
-      </div>
-    </div>
-  </div>`;
+function renderPlayerCard(p,state,me){
+  const current=state.state==='playing'&&state.currentPlayerId===p.id;
+  const winner=state.state==='finished'&&state.winnerId===p.id;
+  const pct=Math.min(100,p.score/state.targetScore*100).toFixed(1);
+  return `<div class="player-card ${current?'current':''} ${winner?'winner':''}">
+    <span class="avatar" style="--hue:${hueFor(p.id)}">${esc(initialOf(p.name))}</span>
+    <div class="player-info">
+      <div class="player-name-row"><span class="player-name" title="${esc(p.name)}">${esc(p.name)}</span>
+      ${!S.local&&p.id===me?'<b class="tag jade">我</b>':''}${!p.online?'<b class="tag">离线</b>':''}${winner?icon('cup'):''}</div>
+      <span class="score-value">${formatNum(p.score)}</span>
+      <div class="score-bar"><span style="width:${pct}%"></span></div>
+    </div></div>`;
 }
 
-function renderConfetti() {
-  let pieces = '';
-  for (let i = 0; i < 20; i += 1) {
-    const x = (i * 53 + 9) % 100;
-    const delay = (((i * 37) % 100) / 100) * 1.8;
-    const dur = 2.7 + ((i * 29) % 12) / 10;
-    const driftPx = (i % 2 === 0 ? 1 : -1) * (20 + ((i * 13) % 70));
-    const rot = 420 + ((i * 47) % 620);
-    const col = CONFETTI_COLORS[i % CONFETTI_COLORS.length];
-    pieces += `<i class="confetti" style="--x:${x}%;--delay:${delay.toFixed(2)}s;--d:${dur.toFixed(2)}s;--drift:${driftPx}px;--rot:${rot}deg;--col:${col}"></i>`;
+function renderStage(st,current,mine){
+  const done=st.state==='finished';
+  const bust=st.phase==='bust'&&!S.rolling;
+  const faces=S.rolling?[]:rollFacesOf(st);
+  const count=S.rolling?S.rollAnim.count:faces.length||st.diceRemaining;
+  const canPick=mine&&st.phase==='select'&&!S.rolling;
+  let caption,message='',extra='';
+  if(done){
+    caption='本局已结束';
+    extra=`<div class="win-stage">${icon('cup')}</div>`;
+  }else if(S.rolling){
+    caption=count===1?'最后一搏':'掷骰中';
+    message=count===1?'本轮累计 '+formatNum(st.turnScore)+' 分':'骰子翻滚中…';
+  }else if(bust){
+    caption='空掷';
+    message=st.bust.lost?'空掷 · 本轮 '+formatNum(st.bust.lost)+' 分归零':'空掷 · 没有计分组合';
+  }else if(faces.length){
+    caption=canPick?'点击计分骰，再点一次取消':'本次投掷结果';
+    message=canPick?(count===1?'最后一骰 · 点选后可结算或连击':'点选要计分的骰子，再点一次取消'):'等待 '+current.name+' 选骰';
+  }else{
+    caption='等待投掷';
+    message=st.hotDice?'连击 · 可重掷全部 6 颗':st.turnScore?'继续重投，或结算本轮分数':'单颗 1、5 可计分，也可凑三同点或顺子';
   }
-  return `<div class="confetti-layer" aria-hidden="true">${pieces}</div>`;
+  const cls=S.rolling?'is-rolling':bust?'is-bust':!faces.length?'is-ghost-tray':'';
+  const combo=canPick&&S.selected.size===faces.length&&scoreExact(faces)>0;
+  return `<div class="dice-stage">
+    ${trayMarkup(faces,count,canPick,caption,cls)}
+    <div class="stage-caption ${bust?'bust-banner':''}" role="status">${esc(message)}</div>
+    ${extra}${combo?renderComboBanner():''}
+    </div>`;
 }
 
-function renderWinModal(state) {
-  const winner = getPlayer(state.winnerId);
-  const isHost = state.hostId === S.creds?.playerId;
-  const sorted = [...state.players].sort((a, b) => b.score - a.score);
-  const ranking = sorted
-    .map(
-      (player, index) => `<div class="rank-row ${index === 0 ? 'top' : ''}">
-        <span class="rank-no">${index + 1}</span>
-        <span class="avatar small" style="--hue:${hueFor(player.id)}" aria-hidden="true">${esc(initialOf(player.name))}</span>
-        <span class="rank-name">${esc(player.name)}${player.id === S.creds?.playerId ? '<em>我</em>' : ''}</span>
-        <span class="rank-score">${formatNum(player.score)}</span>
-      </div>`
-    )
-    .join('');
-  const hostActions = isHost
-    ? `<button type="button" class="btn primary big" data-action="rematch">再来一局</button>
-       <button type="button" class="btn ghost" data-action="to-lobby">返回大厅</button>`
-    : `<p class="wait-note">等待房主开启下一局…</p>`;
-  return `${renderConfetti()}
-  <div class="modal-backdrop win-backdrop" data-backdrop="win">
-    <div class="modal win-card" role="dialog" aria-modal="true" aria-labelledby="winTitle">
-      <span class="win-crown" aria-hidden="true">🏆</span>
-      <div class="eyebrow">目标 ${formatNum(state.targetScore)} 分达成</div>
-      <h2 class="win-title" id="winTitle">${esc(winner?.name || '胜者')} 获胜！</h2>
-      <p class="win-sub">${winner?.id === S.creds?.playerId ? '漂亮的一局，骰运站在你这边。' : '本局结束，下一局再战。'}</p>
-      <div class="ranking">${ranking}</div>
+function renderComboBanner(){
+  return `<div role="status" class="combo-banner">${icon('star')}连击 · 可重掷全部 6 颗</div>`;
+}
+
+function actionButton(type,mark,title,meta,enabled,action){
+  return `<button type="button" class="orb ${type}" data-action="${action}" ${enabled?'':'disabled'}>
+    <span class="coin">${icon(mark)}</span><span class="orb-copy"><strong>${title}</strong><small>${meta}</small></span>
+  </button>`;
+}
+
+function renderControls(st,current,mine){
+  const wait=(name,text)=>`<div class="wait-note">${icon(name)}<span>${esc(text)}</span></div>`;
+  if(st.state==='finished')return rowButton('show-win','cup','查看结算','','primary');
+  if(S.rolling)return `<div class="rolling-note ${S.rollAnim.count===1?'last-shot':''}">${flourish()}<b>${S.rollAnim.count===1?'最后一骰':'等待骰子停稳'}</b>${flourish()}</div>`;
+  if(st.phase==='bust')return `<div class="empty-roll-controls" data-state="empty-roll">${wait('clock','即将轮到下一位玩家')}</div>`;
+  if(!mine)return `<div class="spectating">${icon('hat')}<div>
+     <strong>${esc(current.name)}${current.online?' 的回合':' 已离线'}</strong>
+     <small>${current.online?'已得 '+formatNum(current.score)+' 分 · 距目标 '+formatNum(Math.max(0,st.targetScore-current.score))+' 分':'倒计时结束后自动行动'}</small>
+   </div></div>`;
+  if(st.phase==='await_roll'&&!st.turnScore&&!st.hotDice){
+    return `<div class="action-orbs first-roll">${actionButton('throw','dice','投掷','6 颗骰子',true,'roll')}</div>`;
+  }
+  const selecting=st.phase==='select';
+  const picked=selectedIndices();
+  const pts=selecting?scoreExact(picked.map(i=>st.currentRoll[i])):0;
+  const ok=selecting?pts>0:st.turnScore>0;
+  const left=selecting?st.currentRoll.length-picked.length:st.diceRemaining;
+  const total=st.turnScore+pts;
+  const sub=!ok?'先选计分骰':left===0||st.hotDice?'重掷全部 6 颗':left===1?'最后 1 颗':'剩余 '+left+' 颗';
+  const preview=pts>0?'+'+formatNum(pts)+' 分':picked.length?'组合无效':'点选骰子计分';
+  return `<div class="selection-panel">
+    <div class="selection-info">
+      ${selecting?`<span class="selection-count">${icon('check')}已选 ${picked.length} / ${st.currentRoll.length}</span>
+      <strong class="selection-preview ${picked.length&&!pts?'bad':''}" data-selection-preview>${preview}</strong>`:'已存入本轮累计'}
+    </div>
+    <div class="action-orbs">
+      ${actionButton('reroll','refresh','重投',sub,ok,selecting?'keep-roll':'roll')}
+      ${actionButton('settle','bank','结算',ok?'+'+formatNum(total)+' 分':'先选计分骰',ok,selecting?'keep-bank':'bank')}
+    </div>
+    </div>`;
+}
+
+function renderGame(){
+  const st=S.state,me=S.creds.playerId,current=getPlayer(st.currentPlayerId);
+  const mine=st.state==='playing'&&st.currentPlayerId===me,done=st.state==='finished';
+  const count=S.rolling?S.rollAnim.count:rollFacesOf(st).length||st.diceRemaining;
+  const title=done?(getPlayer(st.winnerId)?.name||'胜者')+' 获胜':mine&&!S.local?'轮到你了':(current?.name||'玩家')+' 的回合';
+  const timer=!done&&st.deadline!=null?`<div class="timer" data-timer>
+    <div class="timer-track"><div class="timer-fill" data-timer-fill></div></div>
+    <div class="timer-label">${icon('clock')}<span data-timer-label>剩余时间</span> <b data-timer-seconds>--</b> 秒</div>
+    </div>`:'';
+  return `<div class="room-view">
+    ${renderTopbar({showConn:true,showLeave:true})}
+    <main class="game-layout">
+      <section class="board ${mine?'is-myturn':''} ${st.phase==='bust'?'is-bust':''}">
+        <div class="board-head">
+          <div class="turn-who"><div class="eyebrow">${done?'FINAL SCORE':mine?'YOUR TURN':'AT THE TABLE'}</div><h2 class="turn-title">${esc(title)}</h2></div>
+          <div class="turn-context">${timer}<span class="dice-count">${done?'已结束':(S.rolling?'投掷中':st.phase==='await_roll'?'待掷':'盘中')+' '+count+' 颗'}</span></div>
+          <div class="turn-sum"><span class="score-label">本轮累计</span><strong class="turn-score" data-turn-score>${formatNum(st.turnScore)}</strong></div>
+        </div>
+        ${renderStage(st,current,mine)}
+        <div id="turnControls" class="turn-controls">${renderControls(st,current,mine)}</div>
+      </section>
+      <aside class="panel scoreboard" aria-label="玩家计分板">
+        <div class="section-title">${icon('cup')}<span>${S.local?'计分板':'房间 '+esc(st.roomCode)}</span>${S.direct?.isHost&&st.players.some(p=>!p.online)?'<button class="ranks-link" type="button" data-action="phone-invite">邀请重连</button>':''}<span class="target-note">目标 ${formatNum(st.targetScore)} 分</span>${st.players.length>2?`<button class="ranks-link" data-action="standings">${icon('players')}排行</button>`:''}</div>
+        <div class="players-stack ${st.players.length>2?'many':''}">${st.players.map(p=>renderPlayerCard(p,st,me)).join('')}</div>
+      </aside>
+    </main></div>`;
+}
+
+function renderRulesModal(){
+  const guide=SCORE_GUIDE.map(({label,score})=>`<div class="score-row"><span>${esc(label.replace('单方块','单骰'))}</span><strong>${esc(typeof score==='number'?formatNum(score):score)}</strong></div>`).join('');
+  return `<div class="modal-backdrop" data-backdrop="rules"><section class="panel modal" role="dialog" aria-modal="true" aria-labelledby="rulesTitle">
+    <button type="button" class="icon-btn modal-close" data-action="close-rules" aria-label="关闭规则">${icon('cross')}关闭</button>
+    <div class="eyebrow">SALOON RULES</div><h2 class="modal-title" id="rulesTitle">${icon('book')}牌桌规则</h2>
+    <p>轮流掷骰，最先达到目标总分的人获胜。单颗 1 计 100 分，单颗 5 计 50 分。</p>
+    <div class="rules-steps">
+      <p>${icon('dice')}<span><strong>投掷</strong>　掷出六颗骰子。停稳后按点数升序排列，点选可计分的组合。</span></p>
+      <p>${icon('refresh')}<span><strong>重投</strong>　保留所选的分数，重掷剩下的骰子。若全选并计分，触发连击，可再掷六颗。</span></p>
+      <p>${icon('bank')}<span><strong>结算</strong>　把本轮累计和新选的分数一起存入总分，换下一位。</span></p>
+      <p>${icon('cross')}<span><strong>空掷</strong>　掷不出任何计分组合，本轮累计清零，换下一位。</span></p>
+    </div>
+    <h3>计分速查</h3><div class="score-guide">${guide}</div>
+    <p>同一次掷出的骰子才能组合。每颗被选中的骰子都要计分，多组得分相加。例如 1、1、5 合计 250 分。</p>
+    ${rowButton('close-rules','check','知道了','','primary')}
+    </section></div>`;
+}
+
+function renderWinModal(st){
+  const host=S.local||st.hostId===S.creds?.playerId;
+  const alone=!S.local&&st.players.length<st.limits.minPlayers;
+  const another=alone?
+    '<p>其他玩家已离开，回到大厅可以重新邀请朋友。</p>'+rowButton('to-lobby','hat','返回大厅','','primary'):
+    rowButton('rematch','refresh','再来一局','','primary')+rowButton('to-lobby','hat','返回大厅');
+  const winner=getPlayer(st.winnerId);
+  const ranks=[...st.players].sort((a,b)=>b.score-a.score).map((p,i)=>
+    `<div class="rank-row"><b>${i+1}</b><span class="nick">${esc(p.name)}</span><strong>${formatNum(p.score)} 分</strong></div>`).join('');
+  return `<div class="modal-backdrop win-backdrop" data-backdrop="win">
+    <section class="panel modal win-card" role="dialog" aria-modal="true" aria-labelledby="winTitle">
+      ${icon('cup')}<div class="eyebrow">SALOON CHAMPION</div>
+      <h2 id="winTitle">${esc(winner?.name||'赢家')} 获胜</h2>${flourish()}
+      <div class="ranking">${ranks}</div>
       <div class="modal-actions">
-        ${hostActions}
-        <button type="button" class="btn ghost" data-action="dismiss-win">看看牌桌</button>
+       ${host?another:'<p>等待房主开启下一局</p>'}
+       ${rowButton('dismiss-win','dice','看看牌桌')}
       </div>
-    </div>
-  </div>`;
+    </section></div>`;
 }
 
-function renderModal() {
-  let html = '';
-  if (S.rulesOpen) html = renderRulesModal();
-  else if (S.state?.state === 'finished' && S.creds && S.dismissedWinKey !== finishedKeyOf(S.state)) {
-    html = renderWinModal(S.state);
+function openPanel(kind,id){
+  if(!S.creds)return;
+  S.panel={kind,id};
+  renderModal();
+}
+function closePanel(){
+  S.panel=null;
+  S.rulesOpen=false;
+  renderModal();
+}
+function renderPanel(){
+  const {kind,id}=S.panel;
+  const st=S.state;
+  if(kind==='standings'){
+    const rows=[...st.players].sort((a,b)=>b.score-a.score).map((p,i)=>
+      `<div class="rank-row"><b>${i+1}</b><span class="nick">${esc(p.name)}</span>${st.currentPlayerId===p.id?'<span class="tag jade">行动中</span>':''}<strong>${formatNum(p.score)} 分</strong></div>`).join('');
+    return `<div class="modal-backdrop" data-backdrop="standings"><section class="modal panel standings" role="dialog" aria-modal="true" aria-labelledby="ranksTitle">
+      <button type="button" class="icon-btn modal-close" data-action="close-panel">${icon('cross')}关闭</button>
+      <div class="eyebrow">SCOREBOARD</div><h2 class="modal-title" id="ranksTitle">${icon('cup')}本桌排行</h2>
+      <div class="hint">目标 ${formatNum(st.targetScore)} 分 · ${st.players.length} 位玩家</div>
+      <div class="ranking">${rows}</div>${rowButton('close-panel','dice','返回牌桌','','primary')}
+    </section></div>`;
   }
-  modalRoot.innerHTML = html;
-  document.body.classList.toggle('modal-open', Boolean(html));
+  const leaving=kind==='leave';
+  const question=leaving?(S.direct?.isHost?'解散这张牌桌？':'离开这张牌桌？'):'移出这位玩家？';
+  const detail=leaving?(S.direct?.isHost?'这台手机是房主。离开会断开所有玩家的连接并清空本局进度。':S.local?'本机的对局进度会清空。':'离开后将放弃当前座位和得分。'):`「${esc(getPlayer(id)?.name)}」将离开房间。`;
+  return `<div class="modal-backdrop" data-backdrop="decision"><section class="modal panel decision" role="dialog" aria-modal="true" aria-labelledby="decisionTitle">
+    ${icon('hat')}<h2 id="decisionTitle">${question}</h2>
+    <p>${detail}</p>${flourish()}
+    <div class="decisions">${rowButton('close-panel','dice','取消')}${rowButton('confirm-panel',leaving?'exit':'remove',leaving?'离开':'移出','','danger')}</div>
+  </section></div>`;
 }
 
-/* ---------------------------------------------------------------- 计时与事件 */
+let lastFocused;
+function renderModal(){
+  let html='';
+  if(S.rulesOpen)html=renderRulesModal();
+  else if(S.panel&&S.state)html=renderPanel();
+  else if(S.state?.state==='finished'&&S.creds&&S.dismissedWinKey!==finishedKeyOf(S.state))html=renderWinModal(S.state);
+  const old=modalRoot.querySelector('[data-backdrop]')?.dataset.backdrop;
+  if(!old && html)lastFocused=document.activeElement;
+  updateView(modalRoot,html);
+  document.body.classList.toggle('modal-open',Boolean(html));
+  appEl.inert=Boolean(html);
+  const modal=modalRoot.querySelector('[data-backdrop]');
+  if(modal&&old!==modal.dataset.backdrop)modal.querySelector('button')?.focus({preventScroll:true});
+  else if(old&&!modal&&lastFocused?.isConnected)lastFocused.focus({preventScroll:true});
+}
+
 
 function tick() {
   const state = S.state;
@@ -2192,7 +1727,7 @@ function tick() {
   const secondsEl = timer.querySelector('[data-timer-seconds]');
   const labelEl = timer.querySelector('[data-timer-label]');
   if (fill) fill.style.width = `${pct.toFixed(1)}%`;
-  if (secondsEl) secondsEl.textContent = String(seconds);
+  if (secondsEl && secondsEl.textContent !== String(seconds)) secondsEl.textContent = String(seconds);
   timer.classList.toggle('low', remaining <= 10000 && remaining > 0);
   if (labelEl) {
     const current = getPlayer(state.currentPlayerId);
@@ -2211,6 +1746,22 @@ function tick() {
 function handleActionClick(actionEl) {
   const action = actionEl.dataset.action;
   switch (action) {
+    case 'try-six':rehearse(6);break;
+    case 'try-last':rehearse(1);break;
+    case 'try-replay':rehearse(0);break;
+    case 'screen':goScreen(actionEl.dataset.screen);break;
+    case 'phone-invite':if(S.direct?.isHost)showPair(S.direct);break;
+    case 'mode':
+      if(S.busy)return;
+      syncWelcomeFromDom();
+      S.welcome.mode=actionEl.dataset.mode;
+      S.welcome.error='';
+      renderWelcome();
+      break;
+    case 'next-ip':
+      originIndex=(originIndex+1)%publicOrigins.length;
+      render();
+      break;
     case 'sound':
       toggleSound();
       break;
@@ -2223,12 +1774,28 @@ function handleActionClick(actionEl) {
       renderModal();
       break;
     case 'leave':
-      leaveRoom();
+      openPanel('leave');
       break;
+    case 'standings':
+      openPanel('standings');
+      break;
+    case 'close-panel':
+      closePanel();
+      break;
+    case 'confirm-panel': {
+      const prompt=S.panel;
+      if(!prompt)return;
+      closePanel();
+      if(prompt.kind==='leave'){
+        leaveRoom();
+      }else if(prompt.kind==='kick')kickPlayer(prompt.id);
+      break;
+    }
     case 'resume':
       if (S.resume) resumeWithCreds(S.resume);
       break;
     case 'welcome-tab': {
+      if(S.busy)return;
       syncWelcomeFromDom();
       S.welcome.tab = actionEl.dataset.tab === 'join' ? 'join' : 'create';
       S.welcome.error = '';
@@ -2236,6 +1803,7 @@ function handleActionClick(actionEl) {
       break;
     }
     case 'welcome-target': {
+      if(S.busy)return;
       syncWelcomeFromDom();
       const value = Number(actionEl.dataset.target);
       if (TARGET_PRESETS.includes(value)) S.welcome.target = value;
@@ -2249,7 +1817,7 @@ function handleActionClick(actionEl) {
       copyInviteLink();
       break;
     case 'kick':
-      kickPlayer(actionEl.dataset.playerId);
+      openPanel('kick',actionEl.dataset.playerId);
       break;
     case 'start-game':
       act({ type: 'start' });
@@ -2261,9 +1829,6 @@ function handleActionClick(actionEl) {
     }
     case 'toggle-die':
       toggleDie(Number(actionEl.dataset.index));
-      break;
-    case 'auto-pick':
-      autoPickScoringDice();
       break;
     case 'roll':
       doRoll();
@@ -2278,10 +1843,10 @@ function handleActionClick(actionEl) {
       keepAndBank();
       break;
     case 'rematch':
-      act({ type: 'rematch' });
+      if(S.local||S.state?.players.length>=S.state?.limits?.minPlayers)act({ type: 'rematch' });
       break;
     case 'to-lobby':
-      act({ type: 'toLobby' });
+      if(S.local)returnHome();else act({ type: 'toLobby' });
       break;
     case 'dismiss-win':
       S.dismissedWinKey = finishedKeyOf();
@@ -2297,6 +1862,10 @@ function handleActionClick(actionEl) {
 }
 
 function bindEvents() {
+  const unlock = () => { if (S.soundOn && audioCtx?.state !== 'running') getAudio(); };
+  for (const event of ['pointerdown', 'touchend', 'keydown', 'click']) {
+    document.addEventListener(event, unlock, { capture: true, passive: true });
+  }
   document.addEventListener('click', (event) => {
     const actionEl = event.target.closest('[data-action]');
     if (actionEl) {
@@ -2304,12 +1873,27 @@ function bindEvents() {
       handleActionClick(actionEl);
       return;
     }
-    if (event.target.classList?.contains('modal-backdrop') && S.rulesOpen) {
-      S.rulesOpen = false;
-      renderModal();
+    if(event.target.classList?.contains('modal-backdrop')){
+      if(S.rulesOpen||S.panel)closePanel();
     }
   });
 
+  appEl.addEventListener('paste',event=>{
+    if(event.target.id!=='welcomeCode'||!event.clipboardData)return;
+    const raw=event.clipboardData.getData('text').trim();
+    const digits=raw.replace(/[０-９]/g,c=>String(c.charCodeAt(0)-65296));
+    const found=digits.match(/^(?:(?:房间码[：: ]*|https?:\/\/[^\s]+[?&]room=))?(\d{4})$/i);
+    if(!found&&/^\d{1,3}$/.test(digits))return;
+    event.preventDefault();
+    if(!found){toast('请粘贴四位数字房间码','error');return;}
+    event.target.value=found[1];
+    event.target.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  appEl.addEventListener('keydown',event=>{
+    if(event.key==='Enter'&&event.target.id==='welcomeName'&&document.getElementById('welcomeCode')){
+      event.preventDefault();document.getElementById('welcomeCode').focus();
+    }
+  });
   appEl.addEventListener('input', (event) => {
     const target = event.target;
     if (!(target instanceof HTMLInputElement)) return;
@@ -2319,6 +1903,10 @@ function bindEvents() {
       const next = normalizeCodeInput(target.value);
       if (target.value !== next) target.value = next;
       S.welcome.joinCode = next;
+      S.welcome.error='';
+      const status=document.getElementById('joinStatus');
+      if(status)status.hidden=true;
+      paintCodeInput();
     } else if (target.id === 'targetCustom') {
       S.targetDraft = target.value;
     }
@@ -2328,7 +1916,9 @@ function bindEvents() {
     event.preventDefault();
     const form = event.target;
     if (!(form instanceof HTMLFormElement)) return;
-    if (form.id === 'createForm') handleCreate();
+    if(form.id==='directForm')beginDirect(S.welcome.screen==='host');
+    else if(form.id==='serverForm')goOnline();
+    else if (form.id === 'createForm') handleCreate();
     else if (form.id === 'joinForm') handleJoin();
     else if (form.id === 'targetForm') {
       const input = document.getElementById('targetCustom');
@@ -2337,12 +1927,16 @@ function bindEvents() {
   });
 
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && S.rulesOpen) {
-      S.rulesOpen = false;
-      renderModal();
-    }
+    if(event.key==='Escape'&&pair)closePair();
+    else if(event.key==='Escape'&&(S.rulesOpen||S.panel))closePanel();
   });
 
+  window.addEventListener('pagehide',()=>{
+    if(S.creds&&!S.direct&&!S.local)closeStream();
+  });
+  window.addEventListener('pageshow',e=>{
+    if(e.persisted&&S.creds&&!S.direct&&!S.local&&!S.es)scheduleReconnect();
+  });
   window.addEventListener('online', () => {
     if (S.creds && S.streamStatus === 'reconnecting' && !S.reconnectTimer) scheduleReconnect();
   });
@@ -2350,15 +1944,395 @@ function bindEvents() {
 
 /* ---------------------------------------------------------------- 启动 */
 
+// Pairing has its own persistent surface. An incoming score update must never
+// replace a QR code, a camera view, a focused field or the underlying tray.
+const pairingRoot=document.createElement('div');
+pairingRoot.id='pairing';
+document.body.appendChild(pairingRoot);
+let pair=null;
+function closeReader(){
+  pair?.stop?.();
+  if(pair)pair.stop=null;
+}
+function closePair(cancel=true){
+  if(!pair)return;
+  closeReader();
+  const job=pair;
+  pair=null;
+  if(cancel){
+    job.desk.cancelPair();
+    if(!job.host&&job.desk!==S.direct)job.desk.shutdown();
+  }
+  pairingRoot.replaceChildren();
+  appEl.inert=false;
+  document.body.classList.remove('pairing');
+  if(job.back?.isConnected)job.back.focus({preventScroll:true});
+}
+function showPair(desk,name=''){
+  closePair();
+  pair={desk,host:desk.isHost,name,stage:desk.isHost?'wait':'scan',back:document.activeElement,code:'',run:0};
+  document.body.classList.add('pairing');
+  appEl.inert=true;
+  if(!desk.isHost)paintPair();
+  else makeInvite();
+}
+function setPairNote(text,bad=true){
+  const el=pairingRoot.querySelector('[data-pair-note]');
+  if(el){el.textContent=text;el.classList.toggle('bad',bad);el.hidden=!text;if(bad&&text)el.scrollIntoView({block:'nearest'});}
+}
+function failPair(text){
+  if(!pair)return;
+  closeReader();pair.stage='fail';pair.code='';paintPair();
+  setPairNote(text);
+}
+function paintPair(){
+  if(!pair)return;
+  closeReader();
+  const {host,stage,code}=pair;
+  const showCode=stage==='invite'||stage==='answer';
+  const scan=stage==='scan'||stage==='invite';
+  const button=(job,shape,label,kind='')=>`<button type="button" class="btn ${kind}" data-pair="${job}">${icon(shape)}<span>${label}</span></button>`;
+  const step=host?'房主 · '+(stage==='connecting'?'连接中':'邀请朋友'):'玩家 · '+(stage==='answer'?'出示回执':'加入房间');
+  const title=stage==='fail'?'暂未连接':stage==='wait'?(host?'正在生成邀请':'正在生成回执'):stage==='connecting'?'正在连接两台手机':stage==='invite'?'让朋友扫这张邀请':stage==='answer'?'让房主扫这张回执':'扫描房主的邀请';
+  const text=stage==='invite'?'朋友用游戏里的「加入房间」扫码。等对方出示回执，再扫回执。':stage==='answer'?'房主在邀请页点「扫回执」。请保持此页打开，连上后会自动入座。':stage==='scan'?'确认连着同一 Wi-Fi。也可从相册选二维码，或粘贴房主发来的邀请。':stage==='connecting'?'请让两部手机都停留在游戏里。':stage==='wait'?'正在查找本机的局域网地址…':'';
+  pairingRoot.innerHTML=`<div class="modal-backdrop pair-back">
+    <section class="panel pair-card ${showCode?'has-code':''}" role="dialog" aria-modal="true" aria-labelledby="pairTitle">
+      <div class="pair-instructions">
+        <div class="pair-head"><span class="eyebrow">${step}</span>
+          <button data-pair="cancel" class="icon-btn">${icon('cross')}关闭</button>
+        </div>
+        <h2 id="pairTitle">${title}</h2>
+        ${text?`<p class="pair-hint">${text}</p>`:''}
+      </div>
+      ${showCode?`<div class="ticket">
+        <div class="machine-code" role="img" aria-label="${host?'邀请':'回执'}二维码"></div>
+        <div class="ticket-tag"><span>一人一码 · 3 分钟内配对</span>${button('copy','copy',host?'复制邀请':'复制回执','tiny')}</div>
+        <textarea class="pair-copy" hidden readonly aria-label="完整连接码"></textarea>
+      </div>`:''}
+      <div class="pair-bottom">
+        <div data-pair-note role="alert" class="pair-note" hidden></div>
+        ${scan?`<div class="pair-inputs">
+          <div class="scan-actions">
+            ${button('camera','scan',host?'扫回执':'扫邀请','primary')}
+            ${button('photo','photo','相册')}
+          </div>
+          <div class="scan-box" hidden>
+            <video muted autoplay playsinline></video>
+            <button class="icon-btn" type="button" data-pair="stop">${icon('cross')}关闭相机</button>
+          </div>
+          <input type="file" accept="image/*" data-photo hidden>
+          <input type="file" accept="image/*" capture="environment" data-camera hidden>
+          <details class="pair-text">
+            <summary>粘贴${host?'回执':'邀请'}码</summary>
+            <textarea class="text-input" data-pair-code aria-label="粘贴连接码" placeholder="粘贴以 SD3${host?'A':'O'} 开头的整段文字" autocorrect="off" spellcheck="false" maxlength="7500"></textarea>
+            ${button('apply','check',host?'确认连接':'生成回执','small')}
+          </details>
+        </div>`:''}
+        ${stage==='fail'?button('retry','refresh',host?'重新邀请':'重新扫码','primary'):''}
+        ${stage==='answer'||stage==='connecting'?'<p class="waiting-direct">等待连接 · 请勿锁屏或切换网络</p>':''}
+        ${stage==='answer'||stage==='invite'?button('retry','refresh',host?'换一张邀请':'重扫邀请','small again'):''}
+      </div>
+    </section></div>`;
+  if(showCode){
+    const slot=pairingRoot.querySelector('.machine-code');
+    try{slot.innerHTML=qrMark(code);}
+    catch{slot.textContent='连接信息较长，请复制文字码';slot.classList.add('code-long');}
+    pairingRoot.querySelector('.pair-copy').value=code;
+  }
+  pairingRoot.querySelector('[data-pair=cancel]')?.focus({preventScroll:true});
+}
+async function makeInvite(){
+  const job=pair,run=++job.run;
+  job.stage='wait';job.code='';paintPair();
+  try{
+    const code=await job.desk.offer();
+    if(!code||job!==pair||run!==pair.run)return;
+    job.code=code;job.stage='invite';paintPair();
+  }catch(e){if(job===pair&&run===pair.run)failPair(friendly(e));}
+}
+function friendly(e){
+  return e?.name==='Error'||e?.name==='GameError'?e.message:'此浏览器未能建立直连。请更换网络或浏览器，确认允许本地网络访问。';
+}
+async function submitSignal(code){
+  const job=pair;
+  if(!job||job.busy||!['scan','invite'].includes(job.stage))return;
+  closeReader();
+  const view=pairingRoot.querySelector('.scan-box');
+  if(view)view.hidden=true;
+  const run=++job.run;
+  job.busy=true;
+  try{
+    if(job.host){
+      await job.desk.confirm(code);
+      if(job===pair&&run===job.run){job.stage='connecting';paintPair();}
+    }else{
+      readSignal(code,'offer');
+      job.stage='wait';paintPair();
+      const answer=await job.desk.answer(code,job.name);
+      if(job!==pair||run!==job.run||!answer)return;
+      job.code=answer;job.stage='answer';paintPair();
+    }
+  }catch(e){
+    if(job!==pair||run!==job.run)return;
+    if(!job.host&&job.stage==='wait'){job.stage='scan';paintPair();}
+    setPairNote(friendly(e));
+  }finally{job.busy=false;}
+}
+pairingRoot.addEventListener('click',async event=>{
+  const key=event.target.closest('[data-pair]')?.dataset.pair;
+  if(!pair||!key)return;
+  const job=pair;
+  if(key==='cancel')return closePair();
+  if(key==='apply')return submitSignal(pairingRoot.querySelector('[data-pair-code]').value);
+  if(key==='copy'){
+    const t=pairingRoot.querySelector('.pair-copy');
+    const manual=()=>{t.hidden=false;t.focus();t.select();t.setSelectionRange(0,t.value.length);};
+    try{
+      if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(job.code);
+      else{manual();if(!document.execCommand('copy'))throw Error('copy');t.hidden=true;}
+      if(job===pair)setPairNote(job.host?'邀请已复制，请发给这一位朋友。':'回执已复制，请发给房主。',false);
+    }catch{if(job===pair){manual();setPairNote('请长按已选文字，手动复制。',false);}}
+  }
+  if(key==='retry'&&!job.busy){
+    job.desk.cancelPair();job.run++;
+    if(job.host)makeInvite();
+    else{job.stage='scan';job.code='';paintPair();}
+  }
+  const box=pairingRoot.querySelector('.scan-box');
+  if(['camera','photo','stop'].includes(key)){
+    closeReader();box.hidden=true;
+    if(key==='photo'){pairingRoot.querySelector('[data-photo]').click();return;}
+    if(key==='stop')return;
+    if(!navigator.mediaDevices?.getUserMedia){pairingRoot.querySelector('[data-camera]').click();return;}
+    setPairNote('请把二维码完整放进取景框。',false);
+    box.hidden=false;box.scrollIntoView({block:'nearest'});
+    job.stop=cameraReader(box.querySelector('video'),submitSignal,message=>{
+      if(pair===job){box.hidden=true;setPairNote(message);}
+    });
+  }
+});
+pairingRoot.addEventListener('change',async event=>{
+  const file=event.target.files?.[0],job=pair;
+  if(!file||!job)return;
+  event.target.value='';
+  setPairNote('正在识别图片…',false);
+  try{const code=await scanFile(file);if(pair===job)submitSignal(code);}
+  catch(e){if(pair===job)setPairNote(friendly(e));}
+});
+
+
+let stayAwake;
+const sessionSeats=new Map();
+async function wakeTable(){
+  if(!S.direct||document.hidden||!navigator.wakeLock||stayAwake)return;
+  try{
+    const lock=await navigator.wakeLock.request('screen');
+    if(!S.direct||document.hidden)return lock.release();
+    stayAwake=lock;
+    lock.addEventListener('release',()=>{if(stayAwake===lock)stayAwake=null;});
+  }catch{}
+}
+function leaveDirect(message='',resume=false){
+  const desk=S.direct;
+  if(!desk)return;
+  if(!resume&&!desk.isHost){sessionSeats.delete(desk.desk);storageRemove(storage,'saloon3:'+desk.desk);}
+  closePair();S.direct=null;
+  desk.shutdown(!resume);
+  stayAwake?.release().catch(()=>{});stayAwake=null;
+  S.welcome.screen=resume?'guest':'home';
+  S.welcome.tab='create';
+  S.welcome.mode='online';
+  S.welcome.name=S.creds?.name||S.welcome.name;
+  resetRoomTransient();returnHome();
+  if(message){
+    S.welcome.error=message;
+    if(resume)renderWelcome();
+    else toast(message);
+  }
+}
+function setUpPhone(){
+  const desk=new PhoneTable({
+    state(next){
+      if(S.direct!==desk)return;
+      next.receivedAt=Date.now();received(next);
+    },
+    seat(id){
+      if(sessionSeats.has(id))return sessionSeats.get(id);
+      try{return JSON.parse(storageGet(storage,'saloon3:'+id));}catch{return null;}
+    },
+    ready(data){
+      if(pair?.desk!==desk)return;
+      sessionSeats.set(desk.desk,{token:data.token});
+      storageSet(storage,'saloon3:'+desk.desk,JSON.stringify({token:data.token}));
+      closePair(false);enterDirect(desk,data);
+      toast('已入座 · '+data.roomCode);
+    },
+    missing(name){if(S.direct===desk)toast(name+' 暂时离线，可重新邀请恢复座位');},
+    joined(name){
+      if(S.direct!==desk)return;
+      if(pair?.desk===desk)closePair(false);
+      toast(name+' 已连接');
+    },
+    fail(message){if(pair?.desk===desk)failPair(message);},
+    exit(text,resume){if(S.direct===desk)leaveDirect(text,resume);},
+    network(online){
+      if(S.direct!==desk)return;
+      S.streamStatus=online?'online':'reconnecting';
+      updateConnectionUI();
+    }
+  });
+  return desk;
+}
+function enterDirect(desk,data){
+  closeStream();resetRoomTransient();
+  S.local=false;S.direct=desk;S.state=null;
+  const me=data.state.players.find(p=>p.id===data.playerId);
+  S.creds={playerId:me.id,roomCode:data.roomCode,token:data.token,name:me.name};
+  S.streamStatus='online';
+  S.welcome.error='';
+  acceptState(data.state,{silent:true,force:true});
+  wakeTable();
+}
+function beginDirect(host){
+  if(S.creds||S.busy)return;
+  syncWelcomeFromDom();
+  const desk=setUpPhone();
+  try{
+    const name=validateName(S.welcome.name);
+    const problem=canConnect();
+    if(problem)throw Error(problem);
+    if(host){
+      const data=desk.host(name,S.welcome.target);
+      enterDirect(desk,data);
+      showPair(desk);
+    }else showPair(desk,name);
+  }catch(e){
+    desk.shutdown();
+    S.welcome.error=friendly(e);renderWelcome();
+  }
+}
+function directInvitation(state,host){
+  const full=state.players.filter(p=>p.online).length>=state.limits.maxPlayers;
+  return `<section class="panel camp-invite">
+    <div class="eyebrow">${host?'手机房主':'手机直连'} · ${state.players.filter(p=>p.online).length} 人在线</div>
+    <div class="camp-name">${icon('hat')}牌桌 ${esc(state.roomCode)}</div>
+    ${host?rowButton('phone-invite','scan',full?'已满座':'邀请朋友',full?'disabled':'','primary'):
+      '<p class="hint">已与房主建立直连，请等待开局。</p>'}
+    <p class="hint">${host?'每位朋友单独配对。房主请保持前台，刷新、关页或离开都会解散牌桌。':'请保持游戏在前台。如果中断，可让房主再次邀请，在同一页面重新配对。'}</p>
+    <p class="camp-note">四位编号仅用于核对牌桌。</p>
+  </section>`;
+}
+appEl.addEventListener('change',event=>{
+  if(event.target.id==='keepFelt'&&practice&&!S.rolling){
+    practice.keep=event.target.checked;
+    mountDiceTrays();
+  }
+});
+function goScreen(next){
+  if(practice&&next!=='practice'){
+    stopRolling();S.rolling=false;practice=null;
+  }
+  if(S.busy||S.creds)return;
+  syncWelcomeFromDom();
+  S.welcome.screen=next;S.welcome.error='';
+  S.welcome.tab='create';S.welcome.mode=next==='local'?'local':'online';
+  renderWelcome();
+}
+function phoneWelcome(){
+  const w=S.welcome,screen=w.screen||'home';
+  const host=screen==='host',guest=screen==='guest',local=screen==='local';
+  const choice=(screen,mark,name,sub,accent='')=>`<button type="button" data-action="screen" data-screen="${screen}" class="entry ${accent}">
+    <span class="entry-glyph">${icon(mark)}</span>
+    <span class="entry-copy"><b>${name}</b><small>${sub}</small></span>
+    <span class="entry-arrow" aria-hidden="true">›</span></button>`;
+  const nav=(screen,mark,label)=>`<button type="button" data-action="screen" class="inn-back" data-screen="${screen}">${icon(mark)}${label}</button>`;
+  const field=(id,title,ph,val)=>`<label class="field"><span>${title}</span><input type="text" autocomplete="off" autocorrect="off" maxlength="12" class="text-input" id="${id}" value="${esc(val||'')}" placeholder="${ph}"></label>`;
+  const advice=host?'建房后让朋友扫你的邀请，再扫对方的回执。对局时请保持本页在前台。':
+    guest?'打开房主出示的邀请，生成回执给房主扫。也支持相册和粘贴连接码。':'两人轮流使用这台设备，不需要网络。昵称可留空。';
+  const err=w.error?`<p class="error" role="alert">${esc(w.error)}</p>`:'';
+  let right;
+  if(screen==='home'){
+    let saved='';try{saved=localStorage.getItem('saloon4:address')||'';}catch{}
+    right=`<div class="inn-desk offline-entrance">
+      <div class="inn-cap"><span>四位码联机</span>${flourish()}</div>
+      <form id="serverForm" class="welcome-form">
+        <label class="field"><span>大厅网址</span><input id="serverUrl" aria-label="大厅网址" class="text-input" inputmode="url" autocomplete="off" autocapitalize="off" placeholder="粘贴朋友分享的网址" value="${esc(w.server||saved)}"></label>
+        ${err}
+        <button type="submit" class="btn primary">${icon('net')}打开联机大厅</button>
+      </form>
+      <p class="hint">首次联机先打开同一个网址。局域网可运行包内的开桌程序，或直接在浏览器打开它显示的网址。</p>
+      ${choice('local','pair','同机双人','共用屏幕 · 轮流投掷')}
+      <div class="inn-links">${nav('practice','dice','试掷')}${nav('direct','scan','离线直连')}${nav('guide','book','直连帮助')}</div>
+    </div>`;
+  }else if(screen==='direct'){
+    right=`<div class="inn-desk">
+      <div class="inn-cap"><span>牌桌大厅</span>${flourish()}</div>
+      ${choice('host','create','创建房间','本机当房主 · 2–10 人','entry-gold')}
+      ${choice('guest','scan','加入房间','扫邀请 · 出示回执','entry-jade')}
+      ${choice('local','pair','同机双人','共用屏幕 · 轮流投掷')}
+      <div class="inn-links">${nav('guide','book','连接帮助')}${nav('home','hat','返回大厅')}</div>
+    </div>`;
+  }else if(screen==='guide'){
+    right=`<div class="inn-desk how-to"><div class="eyebrow">SUNSET SALOON · 4.0</div>
+      <h2>围坐一桌</h2>
+      <p><b>① 同一网络</b>　每人打开这份游戏，连同一 Wi-Fi，并允许本地网络访问。热点需允许设备互访。</p>
+      <p><b>② 一人一码</b>　房主创建房间。朋友选「加入房间」扫邀请，房主再扫朋友的回执。下一位使用新邀请。</p>
+      <p><b>③ 开局</b>　两人入座就能开始。房主保持前台，刷新或离开会解散整桌。断线后可让房主重新邀请，用原页面配对恢复座位。</p>
+      <details><summary>扫码受限或连接超时</summary>
+      <p>可选二维码截图或粘贴整段连接码。只发给正在加入的朋友，3 分钟内有效。二维码在本机识别。</p>
+      <p>请避开访客 Wi-Fi，确认允许局域网访问。文件预览不兼容时，可用完整版中的手机启动器在本机浏览器打开。</p>
+      </details>
+      <details><summary>检查本机</summary>
+      <p>直连功能 · ${canConnect()||'当前窗口提供 WebRTC 接口。实际连通情况以配对为准。'}</p>
+      <p>扫码方式 · ${navigator.mediaDevices?.getUserMedia?'相机、':'拍照、'}相册、粘贴。</p>
+      <p>离线资源 · ${location.protocol==='file:'?'已保存在本机文件中':document.documentElement.dataset.cached==='ready'?'浏览器已缓存':'本页打开后，不需要继续连接加载页'}</p>
+      <p>隐私 · 摄像头只在你主动扫码时开启。识别在本机完成，游戏不上传照片，不请求麦克风权限。</p>
+      </details>${nav('home','hat','返回大厅')}</div>`;
+  }else{
+    const heading=host?'创建房间':guest?'加入房间':'同机双人';
+    right=`<form id="${local?'createForm':'directForm'}" class="welcome-form" autocomplete="off">
+      <div class="inn-title">${icon(local?'pair':guest?'scan':'create')}<h2>${heading}</h2></div>
+      <div class="${local?'name-pair':'names'}">
+      ${field('welcomeName',local?'一号座':'你的昵称',local?'红岩':'输入昵称',w.name)}
+      ${local?field('welcomeName2','二号座','银杉',w.name2):''}</div>
+      ${guest?'':`<div class="field"><span>目标分　<small>先到者胜</small></span>${presetGroup(w.target,'welcome-target')}</div>`}
+      ${err}<p class="help">${advice}</p>
+      <button id="directGo" class="submit-btn btn primary" type="submit">${icon(guest?'scan':host?'create':'dice')}${guest?'接收邀请':host?'建房并邀请':'开始同机对局'}</button>
+      ${nav(local?'home':'direct','hat',local?'返回大厅':'返回直连')}
+    </form>`;
+  }
+  const label=local?'两人同机，轮流出手。':'各用手机联机，或同机轮流投掷';
+  const page=`<div class="welcome frontier">${renderTopbar()}
+    <main class="home"><div class="poster">${sunset()}
+      <div class="poster-title"><div>✦　SUNSET SALOON　✦</div><h1>落日骰馆</h1>${flourish()}</div>
+      <p>${label}</p></div><section class="panel desk">${right}</section></main></div>`;
+  updateView(appEl,page);mountDiceTrays();
+}
+
+
 function init() {
   bindEvents();
   window.addEventListener('resize', scheduleTrayLayout);
   window.addEventListener('orientationchange', () => {
     window.setTimeout(scheduleTrayLayout, 120);
   });
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden&&pair?.stop){closeReader();const box=pairingRoot.querySelector('.scan-box');if(box)box.hidden=true;}
+    if(!document.hidden&&S.direct){S.direct.resume();wakeTable();}
+    if(document.hidden)S.rollAnim?.finish?.(true);
+    else scheduleTrayLayout();
+  });
+  if(standalone){
+    window.addEventListener('beforeunload',event=>{
+      if(!S.direct?.isHost)return;
+      event.preventDefault();event.returnValue='';
+    });
+    renderWelcome();return;
+  }
+  loadInvitation();
   const params = new URLSearchParams(window.location.search);
-  const rawRoom = normalizeCodeInput(params.get('room') || '');
-  const urlRoom = /^[A-Z0-9]{4}$/.test(rawRoom) ? rawRoom : '';
+  const rawRoom=(params.get('room')||'').trim();
+  const urlRoom = /^[0-9０-９]{4}$/.test(rawRoom) ? normalizeCodeInput(rawRoom) : '';
   const current = loadCurrent();
 
   if (urlRoom) {
@@ -2386,5 +2360,7 @@ function init() {
   renderWelcome();
 }
 
+if('requestIdleCallback' in window)window.requestIdleCallback(warmSolver,{timeout:1000});
+else setTimeout(warmSolver,250);
 setInterval(tick, 200);
 init();

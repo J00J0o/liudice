@@ -94,11 +94,12 @@ test('静态资源、健康检查、错误响应与路径安全', async (t) => {
   assert.equal(res.json.ok, true);
 
   // SSE 握手校验
-  let stream = await fetch(`${baseUrl}/api/stream?room=ZZZZ&token=x`);
+  const watch=(roomCode,token)=>fetch(`${baseUrl}/api/stream`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({roomCode,token})});
+  let stream = await watch('ZZZZ','x');
   assert.equal(stream.status, 404);
   json = await stream.json();
   assert.equal(json.code, 'ROOM_GONE');
-  stream = await fetch(`${baseUrl}/api/stream?room=${created.json.roomCode}&token=wrong`);
+  stream = await watch(created.json.roomCode,'wrong');
   assert.equal(stream.status, 403);
   json = await stream.json();
   assert.equal(json.code, 'NOT_IN_ROOM');
@@ -117,6 +118,7 @@ test('静态资源、健康检查、错误响应与路径安全', async (t) => {
 test('默认配置（不注入随机数源）也能正常掷骰', async (t) => {
   const { app, baseUrl } = await startTestApp(t);
   assert.equal(typeof app.config.rng, 'function');
+  assert.notEqual(app.config.rng, Math.random);
 
   const host = await api(baseUrl, '/api/create', { name: '房主', targetScore: 5000 });
   assert.equal(host.status, 200);

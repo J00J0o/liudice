@@ -20,7 +20,7 @@ test('完整对局：全部计分重掷、存分、空掷、获胜与再来一�
   const created = await api(baseUrl, '/api/create', { name: '甲', targetScore: 2000 });
   assert.equal(created.status, 200);
   const host = created.json;
-  assert.match(host.roomCode, /^[A-Z0-9]{4}$/);
+  assert.match(host.roomCode, /^\d{4}$/);
   assert.equal(host.state.state, 'lobby');
   assert.equal(host.state.players.length, 1);
   assert.equal(host.state.players[0].score, 0);
@@ -392,7 +392,7 @@ test('大厅设置、人数上限、踢人与离开、房主迁移', async (t) =
   res = await api(baseUrl, '/api/create', { name: '甲', targetScore: 1234.5 });
   assert.equal(res.status, 400);
   assert.equal(res.json.code, 'INVALID_TARGET');
-  res = await api(baseUrl, '/api/join', { roomCode: 'ZZZZ', name: '乙' });
+  res = await api(baseUrl, '/api/join', { roomCode: host.roomCode==='0019'?'0020':'0019', name: '乙' });
   assert.equal(res.status, 404);
   assert.equal(res.json.code, 'ROOM_NOT_FOUND');
   res = await api(baseUrl, '/api/join', { roomCode: 'ab', name: '乙' });
